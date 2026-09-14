@@ -5,15 +5,13 @@
 
 use tokio::sync::broadcast;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::{
     Bounds, Error, Formula, LogicalMeterHandle, MicrogridClientHandle,
-    client::{
-        ElectricalComponentCategory,
-        proto::common::microgrid::electrical_components::ElectricalComponentStateCode,
-    },
+    client::ElectricalComponentCategory,
+    health::HealthyStates,
     metric,
     metric::Metric,
     microgrid::{
@@ -146,13 +144,7 @@ impl BatteryPool {
         let tracker = BatteryPoolTelemetryTracker::new(
             self.get_battery_ids(),
             Duration::from_secs(10),
-            HashSet::from([
-                ElectricalComponentStateCode::Ready,
-                ElectricalComponentStateCode::Standby,
-                ElectricalComponentStateCode::Charging,
-                ElectricalComponentStateCode::Discharging,
-                ElectricalComponentStateCode::RelayClosed,
-            ]),
+            HealthyStates::BatteryPool.codes().clone(),
             self.client.clone(),
             self.logical_meter.clone(),
             tx.clone(),
