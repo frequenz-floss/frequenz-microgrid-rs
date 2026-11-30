@@ -55,20 +55,9 @@ impl Default for MicrogridClientConfig {
 impl MicrogridClientConfig {
     /// Sets how long to wait for the TCP connection to the service.
     ///
-    /// The time doesn't include the DNS lookup. Several addresses of one IP
-    /// version each get an equal share of the time, one after another. The
-    /// other IP version starts 300 ms later, or when all addresses of the first
-    /// version fail, with its own full time. A call that can't connect in time
-    /// fails, and a telemetry stream retries later. It must be more than zero.
-    ///
-    /// A telemetry stream start or a list or bounds request gives up after the
-    /// request timeout, also when this timeout is longer. It can then give up
-    /// before its connect attempt does, and the next call can fail at once with
-    /// that attempt's error. So keep this timeout well under the request
-    /// timeout (see [`Self::with_request_timeout`]).
-    ///
-    /// A connect attempt can also take the DNS lookup, and up to 300 ms more
-    /// when the other IP version takes over.
+    /// A call that can't connect in time fails, and a telemetry stream retries
+    /// later. It must be more than zero. Keep it well under the request timeout
+    /// (see [`Self::with_request_timeout`]).
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
@@ -94,11 +83,6 @@ impl MicrogridClientConfig {
     /// The time starts when the client starts the request, not when you call
     /// the method. A request that waits behind other requests or telemetry
     /// stream starts can take longer in total.
-    ///
-    /// Keep it well longer than the connect timeout. Otherwise a request can
-    /// give up before its connect attempt does, and the next call can fail at
-    /// once with that attempt's error. See [`Self::with_connect_timeout`] for
-    /// how long a connect attempt can take.
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
         self
