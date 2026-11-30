@@ -77,8 +77,8 @@ impl MicrogridClientHandle {
 
     /// Creates a handle that sends its requests through `client`.
     ///
-    /// List and bounds requests time out after the default request timeout of
-    /// [`MicrogridClientConfig`].
+    /// List and bounds requests and telemetry stream starts time out after the
+    /// default request timeout of [`MicrogridClientConfig`].
     pub fn new_from_client(client: impl MicrogridApiClient) -> Self {
         Self::new_from_client_with_request_timeout(
             client,
@@ -87,8 +87,9 @@ impl MicrogridClientHandle {
     }
 
     /// Creates a handle that sends its requests through `client`, and waits
-    /// `request_timeout` for the answer to a list or bounds request.
-    fn new_from_client_with_request_timeout(
+    /// `request_timeout` for the answer to a list or bounds request, or for a
+    /// telemetry stream to start.
+    pub(super) fn new_from_client_with_request_timeout(
         client: impl MicrogridApiClient,
         request_timeout: std::time::Duration,
     ) -> Self {
@@ -104,6 +105,17 @@ impl MicrogridClientHandle {
     /// When a connection to the API service is lost, reconnecting is handled
     /// automatically, and the receiver will resume receiving data from the
     /// component once the connection is re-established.
+    ///
+    /// When a call has to start the component's stream, as the first call for a
+    /// component does, it also waits for the start. The start takes at most the
+    /// request timeout (see [`MicrogridClientConfig::with_request_timeout`]),
+    /// but the call can first wait behind other requests and telemetry stream
+    /// starts, retries included. A call doesn't wait for a start when the
+    /// component already has a stream, also one that is down.
+    ///
+    /// If the stream doesn't start, for example because the service rejects it,
+    /// can't be reached or doesn't answer in time, the call still returns the
+    /// receiver. Data arrives once a retry starts the stream.
     pub async fn receive_electrical_component_telemetry_stream(
         &self,
         electrical_component_id: u64,

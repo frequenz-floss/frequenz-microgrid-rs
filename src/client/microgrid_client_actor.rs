@@ -28,10 +28,6 @@ use crate::Error;
 /// How long to wait after a stream fails before retrying it.
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// How long to wait for the service to start a telemetry stream. A start that
-/// takes longer counts as failed, and is retried.
-const STREAM_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// How long a retry round may keep starting due streams, one after another. The
 /// round checks it after each start, so a slow start can take the round past
 /// it.
@@ -50,7 +46,8 @@ enum StreamStatus {
 pub(super) struct MicrogridClientActor<T> {
     client: T,
     instructions_rx: mpsc::Receiver<Instruction>,
-    /// How long to wait for the answer to a list or bounds request.
+    /// How long to wait for the answer to a list or bounds request, or for a
+    /// telemetry stream to start.
     request_timeout: std::time::Duration,
 }
 
@@ -119,6 +116,7 @@ impl<T: MicrogridApiClient> MicrogridClientActor<T> {
                                 &mut components_to_retry,
                                 component_id,
                                 stream_status_tx.clone(),
+                                self.request_timeout,
                             )
                             .await;
                         }
@@ -135,6 +133,7 @@ impl<T: MicrogridApiClient> MicrogridClientActor<T> {
                         &mut components_to_retry,
                         stream_status_tx.clone(),
                         now,
+                        self.request_timeout,
                     ).await;
                     // A slow round could leave the next tick due already. Wait
                     // a full period, so a waiting instruction gets a turn
@@ -187,6 +186,7 @@ async fn handle_instruction<T: MicrogridApiClient>(
                 electrical_component_id,
                 tx,
                 stream_status_tx,
+                request_timeout,
             )
             .await;
 
@@ -345,6 +345,7 @@ async fn handle_retry_timer<T: MicrogridApiClient>(
     components_to_retry: &mut HashMap<u64, tokio::time::Instant>,
     stream_status_tx: mpsc::Sender<StreamStatus>,
     now: tokio::time::Instant,
+    request_timeout: std::time::Duration,
 ) {
     // Due longest first: a stream is due a fixed delay after its last failure,
     // so streams that keep failing can't take every round from the others.
@@ -362,9 +363,10 @@ async fn handle_retry_timer<T: MicrogridApiClient>(
             components_to_retry,
             component_id,
             stream_status_tx.clone(),
+            request_timeout,
         )
         .await;
-        // Each start can take up to `STREAM_START_TIMEOUT`, for example while
+        // Each start can take up to `request_timeout`, for example while
         // the service can't be reached. So once the round has run for
         // `RETRY_ROUND_BUDGET`, leave the other due streams for the next tick,
         // and let the actor handle instructions in between.
@@ -384,6 +386,7 @@ async fn restart_or_forget<T: MicrogridApiClient>(
     components_to_retry: &mut HashMap<u64, tokio::time::Instant>,
     component_id: u64,
     stream_status_tx: mpsc::Sender<StreamStatus>,
+    request_timeout: std::time::Duration,
 ) {
     match component_streams.get(&component_id) {
         Some(tx) if tx.receiver_count() > 0 => {
@@ -394,6 +397,7 @@ async fn restart_or_forget<T: MicrogridApiClient>(
                 component_id,
                 tx,
                 stream_status_tx,
+                request_timeout,
             )
             .await;
         }
@@ -422,20 +426,21 @@ fn mark_stream_failed(
 /// Creates a new data stream for the given component ID and starts a task to
 /// fetch data from it in a loop.
 ///
-/// Marks a failure in `components_to_retry` if the stream does not start, and
-/// removes the component from it if it does. The task reports to
-/// `stream_status_tx` when the stream fails or ends later.
+/// Marks a failure in `components_to_retry` if the stream does not start within
+/// `request_timeout`, and removes the component from it if it does. The task
+/// reports to `stream_status_tx` when the stream fails or ends later.
 async fn start_electrical_component_telemetry_stream<T: MicrogridApiClient>(
     client: &mut T,
     components_to_retry: &mut HashMap<u64, tokio::time::Instant>,
     electrical_component_id: u64,
     tx: broadcast::Sender<ElectricalComponentTelemetry>,
     stream_status_tx: mpsc::Sender<StreamStatus>,
+    request_timeout: std::time::Duration,
 ) {
     // A service can answer keepalive pings without answering the request, so
     // this timeout makes sure the wait ends.
     let started = tokio::time::timeout(
-        STREAM_START_TIMEOUT,
+        request_timeout,
         client.receive_electrical_component_telemetry_stream(
             ReceiveElectricalComponentTelemetryStreamRequest {
                 electrical_component_id,
@@ -454,7 +459,7 @@ async fn start_electrical_component_telemetry_stream<T: MicrogridApiClient>(
         Err(_) => {
             tracing::warn!(
                 component_id = electrical_component_id,
-                timeout = ?STREAM_START_TIMEOUT,
+                timeout = ?request_timeout,
                 "Telemetry stream didn't start in time"
             );
             mark_stream_failed(components_to_retry, electrical_component_id);
@@ -562,7 +567,8 @@ mod tests {
     use tokio::sync::broadcast;
 
     use super::{
-        ElectricalComponentTelemetry, StreamStatus, run_electrical_component_telemetry_stream,
+        ElectricalComponentTelemetry, RETRY_DELAY, StreamStatus,
+        run_electrical_component_telemetry_stream,
     };
 
     use crate::{
@@ -653,25 +659,30 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_stalled_stream_start_times_out_and_is_retried() {
-        // The first start gets no answer for an hour.
-        let client = MicrogridClientHandle::new_from_client(MockMicrogridApiClient::new(
-            MockComponent::grid(1).with_children(vec![
+        // The first start and its retry get no answer for an hour.
+        let request_timeout = std::time::Duration::from_secs(4);
+        let client = MicrogridClientHandle::new_from_client_with_request_timeout(
+            MockMicrogridApiClient::new(MockComponent::grid(1).with_children(vec![
                 MockComponent::meter(2)
                     .with_power(vec![1.0; 10])
-                    .with_failed_starts(1)
+                    .with_failed_starts(2)
                     .with_failed_start_delay(std::time::Duration::from_secs(3600)),
-            ]),
-        ));
+            ])),
+            request_timeout,
+        );
         let start = tokio::time::Instant::now();
         let mut rx = client
             .receive_electrical_component_telemetry_stream(2)
             .await
             .unwrap();
-        assert_eq!(start.elapsed(), std::time::Duration::from_secs(10));
-        tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+        assert_eq!(start.elapsed(), request_timeout);
+        tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
             .await
             .expect("the stream was not retried after its start timed out")
             .unwrap();
+        // The retry timed out after the request timeout too, and the next one
+        // started the stream.
+        assert_eq!(start.elapsed(), 2 * (request_timeout + RETRY_DELAY));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1055,13 +1066,16 @@ mod tests {
     #[tokio::test]
     async fn test_stream_start_times_out_on_a_connection_that_answers_pings() {
         // The server answers the pings, so keepalive doesn't close the
-        // connection, and only the start timeout ends the wait for the
+        // connection, and only the request timeout ends the wait for the
         // telemetry stream.
         let (address, stream_requested) = server_that_never_starts_streams().await;
-        let config = crate::MicrogridClientConfig::default().with_keep_alive(
-            std::time::Duration::from_secs(1),
-            std::time::Duration::from_secs(1),
-        );
+        let request_timeout = std::time::Duration::from_secs(2);
+        let config = crate::MicrogridClientConfig::default()
+            .with_keep_alive(
+                std::time::Duration::from_millis(500),
+                std::time::Duration::from_millis(500),
+            )
+            .with_request_timeout(request_timeout);
         let client =
             MicrogridClientHandle::try_new_with_config(format!("http://{address}"), config)
                 .await
@@ -1080,15 +1094,15 @@ mod tests {
         stream_requested.notified().await;
         let list_start = std::time::Instant::now();
         let components = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            std::time::Duration::from_secs(5),
             client.list_electrical_components(vec![], vec![]),
         )
         .await
-        .expect("the stalled stream start held up the list call for good")
+        .expect("the stalled stream start held up the list call longer than the request timeout")
         .unwrap();
         assert!(components.is_empty());
-        assert!(list_start.elapsed() >= std::time::Duration::from_secs(9));
-        tokio::time::timeout(std::time::Duration::from_secs(15), subscription)
+        assert!(list_start.elapsed() >= request_timeout - std::time::Duration::from_millis(500));
+        tokio::time::timeout(std::time::Duration::from_secs(5), subscription)
             .await
             .expect("the stalled stream start didn't time out")
             .unwrap()

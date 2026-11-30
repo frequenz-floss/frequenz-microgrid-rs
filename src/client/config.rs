@@ -15,14 +15,15 @@ const MAX_KEEP_ALIVE_DURATION: Duration = Duration::from_secs(3600);
 /// Settings for the connection to the microgrid API.
 ///
 /// The defaults are a connect timeout of 5 seconds, a timeout of 10 seconds for
-/// list and bounds requests, and an HTTP/2 keepalive ping after 60 seconds
-/// without data from the service. The connection closes if a ping gets no
-/// answer within 20 seconds.
+/// list and bounds requests and telemetry stream starts, and an HTTP/2
+/// keepalive ping after 60 seconds without data from the service. The
+/// connection closes if a ping gets no answer within 20 seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicrogridClientConfig {
     /// How long to wait for the TCP connection to the service.
     pub(crate) connect_timeout: Duration,
-    /// How long to wait for the answer to a list or bounds request.
+    /// How long to wait for the answer to a list or bounds request, or for a
+    /// telemetry stream to start.
     pub(crate) request_timeout: Duration,
     /// When to ping the service, and how long to wait for its answer, or `None`
     /// for no pings.
@@ -60,25 +61,35 @@ impl MicrogridClientConfig {
     /// version fail, with its own full time. A call that can't connect in time
     /// fails, and a telemetry stream retries later. It must be more than zero.
     ///
-    /// A telemetry stream start gives up after 10 seconds, and a list or bounds
-    /// request after the request timeout, also when this timeout is longer. A
-    /// start or request can then give up before its connect attempt does, and
-    /// the next call can fail at once with that attempt's error. So keep this
-    /// timeout well under both. A connect attempt can also take the DNS lookup,
-    /// and up to 300 ms more when the other IP version takes over.
+    /// A telemetry stream start or a list or bounds request gives up after the
+    /// request timeout, also when this timeout is longer. It can then give up
+    /// before its connect attempt does, and the next call can fail at once with
+    /// that attempt's error. So keep this timeout well under the request
+    /// timeout (see [`Self::with_request_timeout`]).
+    ///
+    /// A connect attempt can also take the DNS lookup, and up to 300 ms more
+    /// when the other IP version takes over.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
     /// Sets how long to wait for the service to answer a request that lists
-    /// components or connections, or that augments bounds.
+    /// components or connections or augments bounds, or to start a telemetry
+    /// stream.
     ///
     /// The time includes connecting, if the client isn't connected yet. A
     /// request that gets no answer in time fails with an
-    /// `ErrorKind::APIServerError`. The client handles these requests one at a
-    /// time, so a request that gets no answer holds up other requests for at
-    /// most this long. It must be more than zero.
+    /// `ErrorKind::APIServerError`. A telemetry stream has started once the
+    /// service answers its request without an error. One that doesn't start in
+    /// time is retried later. This timeout never ends a stream that has
+    /// started.
+    ///
+    /// The client handles these requests and stream starts one at a time.
+    /// Calls made meanwhile wait behind them, set-power calls included. A
+    /// request or stream start that gets no answer holds them up for up to this
+    /// long. A call that waits behind several of them waits longer. It must be
+    /// more than zero.
     ///
     /// The time starts when the client starts the request, not when you call
     /// the method. A request that waits behind other requests or telemetry
