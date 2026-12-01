@@ -152,6 +152,15 @@ pub struct MockComponent {
     /// AC frequency samples, one entry per telemetry frame (parallel to
     /// `metrics`). Set via [`MockComponent::with_frequency`].
     frequency: Vec<Option<Frequency>>,
+    /// Battery SoC samples in percent, one entry per telemetry frame (parallel
+    /// to `metrics`). Set via [`MockComponent::with_soc`].
+    soc: Vec<f32>,
+    /// Bounds attached to every streamed SoC sample. Set via
+    /// [`MockComponent::add_sample_soc_bounds`]; empty by default.
+    sample_soc_bounds: Vec<Bounds>,
+    /// Battery capacity samples in watt-hours, one entry per telemetry frame
+    /// (parallel to `metrics`). Set via [`MockComponent::with_capacity`].
+    capacity: Vec<f32>,
     /// Overrides the state code reported in each telemetry sample. `None`
     /// defaults to `Ready`.
     state_code: Option<ElectricalComponentStateCode>,
@@ -364,6 +373,27 @@ impl MockComponent {
             .iter()
             .map(|f| Some(Frequency::from_hertz(*f)))
             .collect();
+        self
+    }
+
+    /// Sends a SoC sample per frame, in percent, as a battery does.
+    pub fn with_soc(mut self, soc: Vec<f32>) -> Self {
+        self.extend_frames(soc.len());
+        self.soc = soc;
+        self
+    }
+
+    /// Attaches bounds from `lower` to `upper`, in percent, to every streamed
+    /// SoC sample. Call it again to attach another range.
+    pub fn add_sample_soc_bounds(mut self, lower: Option<f32>, upper: Option<f32>) -> Self {
+        self.sample_soc_bounds.push(Bounds { lower, upper });
+        self
+    }
+
+    /// Sends a battery capacity sample per frame, in watt-hours.
+    pub fn with_capacity(mut self, capacity: Vec<f32>) -> Self {
+        self.extend_frames(capacity.len());
+        self.capacity = capacity;
         self
     }
 
@@ -694,6 +724,9 @@ impl MicrogridApiClient for MockMicrogridApiClient {
         {
             let metrics = component.metrics.clone();
             let frequency = component.frequency.clone();
+            let soc = component.soc.clone();
+            let sample_soc_bounds = component.sample_soc_bounds.clone();
+            let capacity = component.capacity.clone();
             let state_code = component
                 .state_code
                 .unwrap_or(ElectricalComponentStateCode::Ready);
@@ -765,6 +798,22 @@ impl MicrogridApiClient for MockMicrogridApiClient {
                             ts,
                             Metric::AcFrequency,
                             frequency.as_hertz(),
+                            vec![],
+                        ));
+                    }
+                    if let Some(&soc) = soc.get(frame) {
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::BatterySocPct,
+                            soc,
+                            sample_soc_bounds.clone(),
+                        ));
+                    }
+                    if let Some(&capacity) = capacity.get(frame) {
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::BatteryCapacity,
+                            capacity,
                             vec![],
                         ));
                     }
