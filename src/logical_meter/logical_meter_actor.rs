@@ -573,7 +573,7 @@ mod tests {
         LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
         client::proto::common::metrics::Metric,
         client::test_utils::{
-            MockComponent, MockMicrogridApiClient, OpenStreams, TokioSyncedClock,
+            MockComponent, MockMicrogridApiClient, OpenStreams, TokioSyncedClock, simple_sample,
             wait_for_open_streams,
         },
         logical_meter::formula::Formula,
@@ -959,20 +959,15 @@ mod tests {
 
     /// A message from `key`'s component with one sample of `key`'s metric.
     fn telemetry(key: Key, timestamp: DateTime<Utc>, value: f32) -> ElectricalComponentTelemetry {
-        use crate::client::proto::common::metrics::{self, MetricSample, SimpleMetricValue};
         let Field::Value(metric) = key.field;
         ElectricalComponentTelemetry {
             electrical_component_id: key.component_id,
-            metric_samples: vec![MetricSample {
-                sample_time: Some(time::datetime_to_timestamp(timestamp)),
-                metric: metric as i32,
-                value: Some(metrics::MetricValueVariant {
-                    metric_value_variant: Some(MetricValueVariant::SimpleMetric(
-                        SimpleMetricValue { value },
-                    )),
-                }),
-                ..Default::default()
-            }],
+            metric_samples: vec![simple_sample(
+                Some(time::datetime_to_timestamp(timestamp)),
+                metric,
+                value,
+                vec![],
+            )],
             ..Default::default()
         }
     }
