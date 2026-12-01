@@ -37,6 +37,14 @@ impl HealthyStates {
     }
 }
 
+impl std::fmt::Display for HealthyStates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HealthyStates::BatteryPool => f.write_str("BATTERY_POOL"),
+        }
+    }
+}
+
 /// Whether `telemetry` reports a healthy component: no state snapshot carries
 /// an error, and every state code is in `healthy_state_codes`. A message
 /// without a state snapshot is healthy.

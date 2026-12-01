@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use frequenz_microgrid_formula_engine as engine;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::health::HealthyStates;
 use crate::{
     Error, Sample,
     client::proto::common::metrics::Metric as MetricPb,
@@ -27,8 +28,8 @@ const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 
 /// What a formula leaf reads from a component.
 ///
-/// Bound leaves resample with the last value seen. The configured resampling
-/// functions apply to metric values only.
+/// Bound and health leaves resample with the last value seen. The configured
+/// resampling functions apply to metric values only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     not(test),
@@ -44,6 +45,10 @@ pub(crate) enum Field {
     LowerBound(MetricPb),
     /// The upper limit of the first bounds entry of the metric's sample.
     UpperBound(MetricPb),
+    /// 1 while [`is_healthy`](crate::health::is_healthy) accepts the
+    /// component's latest message with these healthy states. `None` otherwise,
+    /// and once no message has come for `max_age_in_intervals` intervals.
+    Health(HealthyStates),
 }
 
 impl std::fmt::Display for Field {
@@ -52,6 +57,7 @@ impl std::fmt::Display for Field {
             Field::Value(metric) => f.write_str(metric_name(*metric)),
             Field::LowerBound(metric) => write!(f, "{}.lower", metric_name(*metric)),
             Field::UpperBound(metric) => write!(f, "{}.upper", metric_name(*metric)),
+            Field::Health(states) => write!(f, "HEALTH({states})"),
         }
     }
 }
@@ -320,6 +326,7 @@ impl<Q: Quantity + 'static> FormulaSink for QuantitySink<Q> {
 mod tests {
     use super::{Field, Key};
     use crate::client::proto::common::metrics::Metric as MetricPb;
+    use crate::health::HealthyStates;
 
     #[test]
     fn key_renders_the_component_and_what_it_reads() {
@@ -336,6 +343,10 @@ mod tests {
         assert_eq!(
             key(Field::UpperBound(soc)).to_string(),
             "5:BATTERY_SOC_PCT.upper"
+        );
+        assert_eq!(
+            key(Field::Health(HealthyStates::BatteryPool)).to_string(),
+            "5:HEALTH(BATTERY_POOL)"
         );
     }
 }

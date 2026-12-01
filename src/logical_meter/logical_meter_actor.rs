@@ -17,6 +17,7 @@ use crate::client::proto::common::metrics::{
     Metric, MetricSample, metric_value_variant::MetricValueVariant,
 };
 use crate::client::proto::time;
+use crate::health::is_healthy;
 use crate::logical_meter::formula::{Field, Key};
 use crate::wall_clock_timer::{Clock, WallClockTimer};
 use crate::{
@@ -260,7 +261,9 @@ impl<C: Clock> LogicalMeterActor<C> {
                 .or_else(|| self.config.resampling_function.clone())
                 // Finally, default to average if no default is configured
                 .unwrap_or(ResamplingFunction::Average),
-            Field::LowerBound(_) | Field::UpperBound(_) => ResamplingFunction::Last,
+            Field::LowerBound(_) | Field::UpperBound(_) | Field::Health(_) => {
+                ResamplingFunction::Last
+            }
         };
         frequenz_resampling::Resampler::new(
             self.config.resampling_interval,
@@ -312,7 +315,8 @@ impl<C: Clock> LogicalMeterActor<C> {
             let fresh = std::mem::replace(&mut stream.fresh, false);
             let mut settled = false;
             while let Some(data) = poll_telemetry(&mut stream.receiver, key.component_id) {
-                let sample_time = Self::push_to_resampler(&mut stream.resampler, *key, data);
+                let sample_time =
+                    Self::push_to_resampler(&mut stream.resampler, *key, data, self.resampler_ts);
                 // A message settles the key, unless its sample is past this
                 // tick: that sample stays in the resampler for a later tick.
                 settled |= sample_time.is_none_or(|time| time <= self.resampler_ts);
@@ -534,10 +538,14 @@ impl<C: Clock> LogicalMeterActor<C> {
     /// nothing is pushed if there is none, or it has no valid timestamp. For a
     /// value, a sample with no value pushes nothing. For a bound, a sample with
     /// no bounds entry, or without that limit, pushes `None`.
+    ///
+    /// Health is pushed for every message, dated at `tick`, so an old state
+    /// timestamp cannot date it out of the resampling window.
     fn push_to_resampler(
         resampler: &mut frequenz_resampling::Resampler<f32, Sample<f32>>,
         key: Key,
         data: ElectricalComponentTelemetry,
+        tick: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         let sample = match key.field {
             Field::Value(metric) => Self::read_metric_sample(&data, key, metric, |sample| {
@@ -549,6 +557,9 @@ impl<C: Clock> LogicalMeterActor<C> {
             Field::UpperBound(metric) => Self::read_metric_sample(&data, key, metric, |sample| {
                 Some(sample.bounds.first().and_then(|bounds| bounds.upper))
             })?,
+            Field::Health(states) => {
+                Sample::new(tick, is_healthy(&data, states.codes()).then_some(1.0))
+            }
         };
         let timestamp = sample.timestamp();
         resampler.push(sample);
@@ -591,6 +602,7 @@ fn sample_value(sample: &MetricSample) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::{HealthyStates, test_utils::state_telemetry};
     use chrono::TimeDelta;
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
@@ -598,6 +610,7 @@ mod tests {
 
     use crate::{
         LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
+        client::proto::common::microgrid::electrical_components::ElectricalComponentStateCode,
         client::test_utils::{
             MockComponent, MockMicrogridApiClient, OpenStreams, TokioSyncedClock, simple_sample,
             wait_for_open_streams,
@@ -1134,6 +1147,81 @@ mod tests {
             resampled(&mut actor, lower, messages),
             Some(None),
             "a later sample without bounds reads None, not the earlier bound"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_health_reads_one_only_while_the_last_message_is_healthy() {
+        use ElectricalComponentStateCode as State;
+        // Averaging, the configured default here, would give 1 for "healthy,
+        // then unhealthy".
+        let mut actor = averaging_actor();
+        let health = battery_key(Field::Health(HealthyStates::BatteryPool));
+        let state = |code: State| state_telemetry(3, vec![code as i32], 0);
+        let cases = [
+            ("healthy", vec![state(State::Ready)], Some(1.0)),
+            ("unhealthy", vec![state(State::Error)], None),
+            (
+                "unhealthy, then healthy",
+                vec![state(State::Error), state(State::Ready)],
+                Some(1.0),
+            ),
+            (
+                "healthy, then unhealthy",
+                vec![state(State::Ready), state(State::Off)],
+                None,
+            ),
+        ];
+        for (case, messages, expected) in cases {
+            assert_eq!(
+                resampled(&mut actor, health, messages),
+                Some(expected),
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_health_ends_max_age_ticks_after_the_last_message() {
+        let mut actor = bare_actor_with(
+            LogicalMeterConfig::new(TimeDelta::try_seconds(1).unwrap())
+                .with_max_age_in_intervals(5),
+        );
+        let max_age = actor.config.max_age_in_intervals;
+        let health = battery_key(Field::Health(HealthyStates::BatteryPool));
+        let (tx, receiver) = broadcast::channel(1);
+        let mut subscriptions = HashMap::from([(
+            health,
+            attached_subscription(&actor, health, receiver, actor.resampler_ts),
+        )]);
+        tx.send(state_telemetry(
+            3,
+            vec![ElectricalComponentStateCode::Ready as i32],
+            0,
+        ))
+        .unwrap();
+        for tick in 0..=max_age {
+            actor.resampler_ts += actor.config.resampling_interval;
+            let expected = (tick < max_age).then_some(1.0);
+            let snapshot = actor.resample(&mut subscriptions);
+            assert_eq!(snapshot.get(&health), Some(&expected), "tick {tick}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_health_ignores_the_message_timestamps() {
+        // Health is dated at the tick that reads it, so a message whose samples
+        // and state snapshot are an hour old still counts.
+        let mut actor = bare_actor();
+        let health = battery_key(Field::Health(HealthyStates::BatteryPool));
+        let an_hour_ago = actor.resampler_ts - TimeDelta::hours(1);
+        let mut message = soc_telemetry(an_hour_ago, 50.0, vec![]);
+        message.state_snapshots =
+            state_telemetry(3, vec![ElectricalComponentStateCode::Ready as i32], 0).state_snapshots;
+        message.state_snapshots[0].origin_time = Some(time::datetime_to_timestamp(an_hour_ago));
+        assert_eq!(
+            resampled(&mut actor, health, vec![message]),
+            Some(Some(1.0))
         );
     }
 
