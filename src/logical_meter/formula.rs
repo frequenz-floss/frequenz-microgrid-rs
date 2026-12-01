@@ -31,13 +31,6 @@ const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 /// Bound and health leaves resample with the last value seen. The configured
 /// resampling functions apply to metric values only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the battery pool formulas use them in the following commits"
-    )
-)]
 pub(crate) enum Field {
     /// The value of the component's sample of the metric.
     Value(MetricPb),
