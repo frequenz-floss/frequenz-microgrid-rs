@@ -2,7 +2,7 @@
 // Copyright © 2025 Frequenz Energy-as-a-Service GmbH
 
 use crate::client::proto::common::metrics::Metric as MetricPb;
-use crate::logical_meter::formula::{Formula, Key};
+use crate::logical_meter::formula::{Field, Formula, Key};
 use crate::metric::{FormulaKind, Metric};
 use crate::{
     client::MicrogridClientHandle,
@@ -250,8 +250,8 @@ fn tag_components(
         .parse::<engine::Formula<f32>>()
         .map(|formula| {
             formula.map_components(|component_id| Key {
-                metric,
                 component_id,
+                field: Field::Value(metric),
             })
         })
 }

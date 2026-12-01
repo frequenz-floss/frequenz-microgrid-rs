@@ -13,9 +13,9 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::client::proto::common::metrics::{Metric, metric_value_variant::MetricValueVariant};
+use crate::client::proto::common::metrics::metric_value_variant::MetricValueVariant;
 use crate::client::proto::time;
-use crate::logical_meter::formula::Key;
+use crate::logical_meter::formula::{Field, Key};
 use crate::wall_clock_timer::{Clock, WallClockTimer};
 use crate::{
     Error, MicrogridClientHandle, Sample,
@@ -241,12 +241,13 @@ impl<C: Clock> LogicalMeterActor<C> {
         }
     }
 
-    /// Builds an inner resampler for `metric` aligned to `start`.
+    /// Builds an inner resampler for `field` aligned to `start`.
     fn build_resampler(
         &self,
-        metric: Metric,
+        field: Field,
         start: DateTime<Utc>,
     ) -> frequenz_resampling::Resampler<f32, Sample<f32>> {
+        let Field::Value(metric) = field;
         let function = self
             .config
             // Look for a specific metric override first
@@ -267,16 +268,16 @@ impl<C: Clock> LogicalMeterActor<C> {
         )
     }
 
-    /// Attaches `receiver` to a new resampler for `metric` aligned to `start`.
+    /// Attaches `receiver` to a new resampler for `field` aligned to `start`.
     fn build_stream(
         &self,
-        metric: Metric,
+        field: Field,
         receiver: broadcast::Receiver<ElectricalComponentTelemetry>,
         start: DateTime<Utc>,
     ) -> ResampledStream {
         ResampledStream {
             receiver,
-            resampler: self.build_resampler(metric, start),
+            resampler: self.build_resampler(field, start),
             fresh: true,
             unread_ticks: 0,
         }
@@ -451,7 +452,7 @@ impl<C: Clock> LogicalMeterActor<C> {
                     tracing::debug!("Draining {key}: the actor resynced while subscribing");
                     while poll_telemetry(&mut receiver, key.component_id).is_some() {}
                 }
-                *subscription = Some(self.build_stream(key.metric, receiver, self.resampler_ts));
+                *subscription = Some(self.build_stream(key.field, receiver, self.resampler_ts));
             }
             Err(err) => tracing::error!("Subscribing to {key} failed, not retrying: {err}"),
         }
@@ -516,7 +517,7 @@ impl<C: Clock> LogicalMeterActor<C> {
             // samples from before the jump may not fit its window, for example
             // when the server's clock jumped too.
             while poll_telemetry(&mut stream.receiver, key.component_id).is_some() {}
-            stream.resampler = self.build_resampler(key.metric, start);
+            stream.resampler = self.build_resampler(key.field, start);
             stream.fresh = true;
         }
     }
@@ -530,7 +531,7 @@ impl<C: Clock> LogicalMeterActor<C> {
         key: Key,
         data: ElectricalComponentTelemetry,
     ) -> Option<DateTime<Utc>> {
-        let metric = key.metric;
+        let Field::Value(metric) = key.field;
         let Some(dd) = data
             .metric_samples
             .iter()
@@ -570,6 +571,7 @@ mod tests {
 
     use crate::{
         LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
+        client::proto::common::metrics::Metric,
         client::test_utils::{
             MockComponent, MockMicrogridApiClient, OpenStreams, TokioSyncedClock,
             wait_for_open_streams,
@@ -632,8 +634,8 @@ mod tests {
 
     fn active_power_key(component_id: u64) -> Key {
         Key {
-            metric: Metric::AcPowerActive,
             component_id,
+            field: Field::Value(Metric::AcPowerActive),
         }
     }
 
@@ -645,7 +647,7 @@ mod tests {
         receiver: broadcast::Receiver<ElectricalComponentTelemetry>,
         start: DateTime<Utc>,
     ) -> Option<ResampledStream> {
-        let mut stream = actor.build_stream(key.metric, receiver, start);
+        let mut stream = actor.build_stream(key.field, receiver, start);
         stream.fresh = false;
         Some(stream)
     }
@@ -730,8 +732,8 @@ mod tests {
     async fn test_evaluate_formulas_reads_each_metric_separately() {
         let actor = bare_actor();
         let voltage = Key {
-            metric: Metric::AcVoltage,
             component_id: 2,
+            field: Field::Value(Metric::AcVoltage),
         };
         let engine_formula =
             engine::Formula::Component(active_power_key(2)) + engine::Formula::Component(voltage);
@@ -782,8 +784,8 @@ mod tests {
         );
         let read_key = active_power_key(2);
         let unread_key = Key {
-            metric: Metric::AcVoltage,
             component_id: 2,
+            field: Field::Value(Metric::AcVoltage),
         };
         let mut subscriptions = HashMap::new();
         for key in [read_key, unread_key] {
@@ -958,11 +960,12 @@ mod tests {
     /// A message from `key`'s component with one sample of `key`'s metric.
     fn telemetry(key: Key, timestamp: DateTime<Utc>, value: f32) -> ElectricalComponentTelemetry {
         use crate::client::proto::common::metrics::{self, MetricSample, SimpleMetricValue};
+        let Field::Value(metric) = key.field;
         ElectricalComponentTelemetry {
             electrical_component_id: key.component_id,
             metric_samples: vec![MetricSample {
                 sample_time: Some(time::datetime_to_timestamp(timestamp)),
-                metric: key.metric as i32,
+                metric: metric as i32,
                 value: Some(metrics::MetricValueVariant {
                     metric_value_variant: Some(MetricValueVariant::SimpleMetric(
                         SimpleMetricValue { value },

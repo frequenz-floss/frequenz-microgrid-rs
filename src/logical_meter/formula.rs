@@ -25,20 +25,39 @@ use crate::{
 /// samples.
 const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 
-/// A component leaf of a formula expression: one metric of one component.
+/// What a formula leaf reads from a component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Field {
+    /// The value of the component's sample of the metric.
+    Value(MetricPb),
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Field::Value(metric) => f.write_str(metric_name(*metric)),
+        }
+    }
+}
+
+/// The metric's proto name without its `METRIC_` prefix.
+fn metric_name(metric: MetricPb) -> &'static str {
+    let name = metric.as_str_name();
+    name.strip_prefix("METRIC_").unwrap_or(name)
+}
+
+/// A component leaf of a formula expression: one field on one component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
-    /// The metric read from the component.
-    pub metric: MetricPb,
     /// The component's id.
     pub component_id: u64,
+    /// What is read from the component.
+    pub field: Field,
 }
 
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let metric = self.metric.as_str_name();
-        let metric = metric.strip_prefix("METRIC_").unwrap_or(metric);
-        write!(f, "{}:{}", self.component_id, metric)
+        write!(f, "{}:{}", self.component_id, self.field)
     }
 }
 
