@@ -33,6 +33,13 @@ The logical meter now evaluates formulas once per resampling tick, against one s
   - When the primary has a value again, the fallback stays subscribed until no formula has read it for three ticks in a row, by default.
 - If the microgrid client stops running, components that are not subscribed yet can no longer be subscribed. A formula sends `None` on every tick on which it reads such a component, and its stream stays open.
 - `Quantity` can no longer be implemented outside this crate. Use the quantity types this crate provides.
+- `MicrogridClientHandle::list_electrical_components` and `list_electrical_component_connections` now return an `ErrorKind::APIServerError` when the call to the service fails, like `augment_electrical_component_bounds` and `set_electrical_component_power`. Before, they returned an `ErrorKind::ConnectionFailure`. If you match on the error kind of these calls, match on `ErrorKind::APIServerError` instead.
+- `MicrogridClientHandle::try_new`, and so `Microgrid::try_new`, now use the default `MicrogridClientConfig`:
+  - A list, bounds or set-power call fails if the TCP connection to the service can't be made within 5 seconds, not counting the DNS lookup.
+  - A list or bounds request fails with an `ErrorKind::APIServerError` if the service doesn't answer it within 10 seconds of the client starting it. `Microgrid::try_new` and `LogicalMeterHandle::try_new` retry a failed list, so with a service that always takes longer, they never return.
+  - The client closes a connection when the service stops answering its pings.
+  - If connecting or answering can take longer, or if your service, or a proxy in front of it, rejects keepalive pings, create the client with `MicrogridClientHandle::try_new_with_config` and a `MicrogridClientConfig` built with `with_connect_timeout`, `with_request_timeout` or `without_keep_alive`, for example `MicrogridClientConfig::default().without_keep_alive()`. For a `Microgrid`, pass that client and a `LogicalMeterHandle` created on it to `Microgrid::new_from_handles`.
+- A handle from `MicrogridClientHandle::new_from_client` now fails a list or bounds request with an `ErrorKind::APIServerError` if the service doesn't answer it within 10 seconds of the client starting it. This timeout can't be changed for such a handle.
 
 ## New Features
 
@@ -46,9 +53,15 @@ The logical meter now evaluates formulas once per resampling tick, against one s
 - `Formula<Q>` implements `Clone`, and `avg` accepts constants as well as formulas.
 - `test-utils`: `MockMicrogridApiClient::open_telemetry_streams()` reports which components have an open telemetry stream, and `wait_for_open_streams()` waits until that set matches an expected one, and panics if it still does not match after the given number of attempts. `MockComponent::with_failed_starts(count)` makes the first `count` attempts to start a component's telemetry stream fail.
 - `test-utils`: `MockMicrogridApiClient::with_set_power_statuses()` sets the statuses that each set-power response stream sends, `ACCEPTED` and then `SUCCESS` by default, and `set_power_calls_handle()` returns the set-power requests received. A set-power request with a lifetime outside the 10 to 900 seconds the API allows fails with `INVALID_ARGUMENT`. `MockMicrogridApiClient` now implements `Clone`.
+- `MicrogridClientHandle::try_new_with_config` takes a `MicrogridClientConfig` with the connection settings: a connect timeout, a timeout for list and bounds requests and telemetry stream starts, and HTTP/2 keepalive pings that close a connection the service no longer answers on. The defaults are a 5-second connect timeout, a 10-second request timeout, and a ping after 60 seconds without data from the service, also while no call is running, with a 20-second timeout. `try_new_with_config` rejects a zero duration, and a keepalive duration over an hour, with `ErrorKind::InvalidConfig`.
 
 ## Bug Fixes
 
+- The microgrid client now stops its background task once every `MicrogridClientHandle` and every telemetry receiver from it is dropped. Until then, it keeps reconnecting telemetry streams that still have receivers. Before, once the last handle was dropped, the task used a full CPU core.
+- The microgrid client's telemetry stream retries hold up other requests for less time.
+  - A telemetry stream that the service doesn't start within the request timeout, 10 seconds by default, counts as failed and is retried. Before, a stream start that the service never answered held up other requests for good.
+  - A round of retries starts no more streams once it has run for a second, and the next round comes a second later, so a waiting request gets a turn in between. Before, while the service couldn't be reached, retrying many failed streams could hold up other requests for one connection attempt per stream.
+  - A stream is now due for a retry 3 seconds after its last failed attempt. Before, its retries were due every 3 seconds counted from its first failure, so a stream whose attempts took longer than that was retried as soon as each attempt failed.
 - `MicrogridClientHandle::augment_electrical_component_bounds` now sends a negative `request_lifetime` as 0 seconds, which the API doesn't allow, so the service can reject it. Before, a lifetime of -1 second or less was left out of the request, and the service applied its default lifetime.
 - The microgrid client now closes a component's telemetry stream as soon as its last receiver is dropped. Before, the stream stayed open until the component sent its next message or the stream failed, so a component that sent nothing more could keep its stream open indefinitely.
 - The microgrid client no longer retries a failed telemetry stream after all its receivers are dropped. Before, it retried every few seconds for as long as the API kept failing.
