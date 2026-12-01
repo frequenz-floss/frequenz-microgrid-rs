@@ -3,12 +3,14 @@
 
 //! Shared test helpers for the pool and logical-meter tests.
 
+use std::collections::BTreeSet;
+
 use chrono::TimeDelta;
 
 use crate::client::proto::common::metrics::{Bounds as PbBounds, Metric as MetricPb, MetricSample};
 use crate::client::proto::common::microgrid::electrical_components::ElectricalComponentTelemetry;
 use crate::client::test_utils::{MockComponent, MockMicrogridApiClient};
-use crate::{LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle};
+use crate::{InverterBatteryGroup, LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle};
 
 /// Builds an [`ElectricalComponentTelemetry`] for `id` carrying a single
 /// active-power sample whose `bounds` are the given `(lower, upper)` pairs.
@@ -64,4 +66,12 @@ pub(crate) async fn last_snapshot<T: Clone>(
         }
     }
     latest.expect("a value should have been published")
+}
+
+/// An inverter-battery group of the given inverters and batteries.
+pub(crate) fn group(inverter_ids: &[u64], battery_ids: &[u64]) -> InverterBatteryGroup {
+    InverterBatteryGroup::new(
+        inverter_ids.iter().copied().collect::<BTreeSet<_>>(),
+        battery_ids.iter().copied().collect::<BTreeSet<_>>(),
+    )
 }

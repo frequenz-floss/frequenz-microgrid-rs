@@ -277,7 +277,7 @@ mod steam_boiler_tests {
 
 #[cfg(test)]
 mod battery_tests {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::HashMap;
 
     use crate::Bounds;
     use crate::client::proto::common::metrics::{
@@ -293,14 +293,7 @@ mod battery_tests {
     use crate::quantity::Power;
 
     use super::compute_battery_pool_bounds as compute_pool_bounds;
-    use crate::microgrid::test_utils::telem_with_power_bounds;
-
-    fn group(inverter_ids: &[u64], battery_ids: &[u64]) -> InverterBatteryGroup {
-        InverterBatteryGroup::new(
-            inverter_ids.iter().copied().collect::<BTreeSet<_>>(),
-            battery_ids.iter().copied().collect::<BTreeSet<_>>(),
-        )
-    }
+    use crate::microgrid::test_utils::{group, telem_with_power_bounds};
 
     fn status(
         groups: Vec<(InverterBatteryGroup, InverterBatteryGroupStatus)>,
