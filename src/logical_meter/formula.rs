@@ -26,16 +26,32 @@ use crate::{
 const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 
 /// What a formula leaf reads from a component.
+///
+/// Bound leaves resample with the last value seen. The configured resampling
+/// functions apply to metric values only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the battery pool formulas use them in the following commits"
+    )
+)]
 pub(crate) enum Field {
     /// The value of the component's sample of the metric.
     Value(MetricPb),
+    /// The lower limit of the first bounds entry of the metric's sample.
+    LowerBound(MetricPb),
+    /// The upper limit of the first bounds entry of the metric's sample.
+    UpperBound(MetricPb),
 }
 
 impl std::fmt::Display for Field {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Field::Value(metric) => f.write_str(metric_name(*metric)),
+            Field::LowerBound(metric) => write!(f, "{}.lower", metric_name(*metric)),
+            Field::UpperBound(metric) => write!(f, "{}.upper", metric_name(*metric)),
         }
     }
 }
@@ -297,5 +313,29 @@ impl<Q: Quantity + 'static> FormulaSink for QuantitySink<Q> {
         self.tx
             .send(Sample::new(timestamp, value.map(Q::from_base_value)))
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Key};
+    use crate::client::proto::common::metrics::Metric as MetricPb;
+
+    #[test]
+    fn key_renders_the_component_and_what_it_reads() {
+        let key = |field| Key {
+            component_id: 5,
+            field,
+        };
+        let soc = MetricPb::BatterySocPct;
+        assert_eq!(key(Field::Value(soc)).to_string(), "5:BATTERY_SOC_PCT");
+        assert_eq!(
+            key(Field::LowerBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.lower"
+        );
+        assert_eq!(
+            key(Field::UpperBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.upper"
+        );
     }
 }

@@ -13,7 +13,9 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::client::proto::common::metrics::metric_value_variant::MetricValueVariant;
+use crate::client::proto::common::metrics::{
+    Metric, MetricSample, metric_value_variant::MetricValueVariant,
+};
 use crate::client::proto::time;
 use crate::logical_meter::formula::{Field, Key};
 use crate::wall_clock_timer::{Clock, WallClockTimer};
@@ -247,17 +249,19 @@ impl<C: Clock> LogicalMeterActor<C> {
         field: Field,
         start: DateTime<Utc>,
     ) -> frequenz_resampling::Resampler<f32, Sample<f32>> {
-        let Field::Value(metric) = field;
-        let function = self
-            .config
-            // Look for a specific metric override first
-            .resampling_overrides
-            .get(&metric)
-            .cloned()
-            // Then look for a configured default
-            .or_else(|| self.config.resampling_function.clone())
-            // Finally, default to average if no default is configured
-            .unwrap_or(ResamplingFunction::Average);
+        let function = match field {
+            Field::Value(metric) => self
+                .config
+                // Look for a specific metric override first
+                .resampling_overrides
+                .get(&metric)
+                .cloned()
+                // Then look for a configured default
+                .or_else(|| self.config.resampling_function.clone())
+                // Finally, default to average if no default is configured
+                .unwrap_or(ResamplingFunction::Average),
+            Field::LowerBound(_) | Field::UpperBound(_) => ResamplingFunction::Last,
+        };
         frequenz_resampling::Resampler::new(
             self.config.resampling_interval,
             function,
@@ -522,42 +526,65 @@ impl<C: Clock> LogicalMeterActor<C> {
         }
     }
 
-    /// Extracts the resampler's metric from the given telemetry and pushes it
-    /// to the resampler's internal buffer. Returns the pushed sample's
-    /// timestamp, or `None` if the telemetry has no sample of the metric, or
-    /// its first one has no valid timestamp or no value.
+    /// Pushes what `key` reads from the given telemetry to the resampler's
+    /// internal buffer. Returns the pushed sample's timestamp, or `None` if
+    /// nothing was pushed.
+    ///
+    /// A value or bound is read from the first sample of the key's metric, and
+    /// nothing is pushed if there is none, or it has no valid timestamp. For a
+    /// value, a sample with no value pushes nothing. For a bound, a sample with
+    /// no bounds entry, or without that limit, pushes `None`.
     fn push_to_resampler(
         resampler: &mut frequenz_resampling::Resampler<f32, Sample<f32>>,
         key: Key,
         data: ElectricalComponentTelemetry,
     ) -> Option<DateTime<Utc>> {
-        let Field::Value(metric) = key.field;
-        let Some(dd) = data
+        let sample = match key.field {
+            Field::Value(metric) => Self::read_metric_sample(&data, key, metric, |sample| {
+                sample_value(sample).map(Some)
+            })?,
+            Field::LowerBound(metric) => Self::read_metric_sample(&data, key, metric, |sample| {
+                Some(sample.bounds.first().and_then(|bounds| bounds.lower))
+            })?,
+            Field::UpperBound(metric) => Self::read_metric_sample(&data, key, metric, |sample| {
+                Some(sample.bounds.first().and_then(|bounds| bounds.upper))
+            })?,
+        };
+        let timestamp = sample.timestamp();
+        resampler.push(sample);
+        Some(timestamp)
+    }
+
+    /// The sample to push for the first sample of `metric` in `data`, with the
+    /// value `read` takes from it. `None`, so nothing is pushed, if there is no
+    /// such sample, it has no valid timestamp, or `read` returns `None`. When
+    /// `read` returns `Some(None)`, the sample has no value.
+    fn read_metric_sample(
+        data: &ElectricalComponentTelemetry,
+        key: Key,
+        metric: Metric,
+        read: impl FnOnce(&MetricSample) -> Option<Option<f32>>,
+    ) -> Option<Sample<f32>> {
+        let Some(sample) = data
             .metric_samples
             .iter()
             .find(|s| s.metric == metric as i32)
         else {
-            tracing::debug!(
-                "No data for metric {:?} in component {}",
-                metric,
-                key.component_id
-            );
+            tracing::debug!("No data for {key}");
             return None;
         };
-        let timestamp = dd.sample_time.and_then(time::timestamp_to_datetime)?;
-        let variant = dd
-            .value
-            .as_ref()
-            .and_then(|value| value.metric_value_variant.as_ref())?;
-        let value = Some(match variant {
-            MetricValueVariant::SimpleMetric(value) => value.value,
-            MetricValueVariant::AggregatedMetric(value) => value.avg_value,
-        });
+        Some(Sample::new(sample_time(sample)?, read(sample)?))
+    }
+}
 
-        let sample = Sample::new(timestamp, value);
+fn sample_time(sample: &MetricSample) -> Option<DateTime<Utc>> {
+    sample.sample_time.and_then(time::timestamp_to_datetime)
+}
 
-        resampler.push(sample);
-        Some(timestamp)
+fn sample_value(sample: &MetricSample) -> Option<f32> {
+    match sample.value.as_ref()?.metric_value_variant.as_ref()? {
+        MetricValueVariant::SimpleMetric(value) => Some(value.value),
+        MetricValueVariant::AggregatedMetric(value) => Some(value.avg_value),
     }
 }
 
@@ -571,7 +598,6 @@ mod tests {
 
     use crate::{
         LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
-        client::proto::common::metrics::Metric,
         client::test_utils::{
             MockComponent, MockMicrogridApiClient, OpenStreams, TokioSyncedClock, simple_sample,
             wait_for_open_streams,
@@ -959,7 +985,9 @@ mod tests {
 
     /// A message from `key`'s component with one sample of `key`'s metric.
     fn telemetry(key: Key, timestamp: DateTime<Utc>, value: f32) -> ElectricalComponentTelemetry {
-        let Field::Value(metric) = key.field;
+        let Field::Value(metric) = key.field else {
+            panic!("{key} does not read a value");
+        };
         ElectricalComponentTelemetry {
             electrical_component_id: key.component_id,
             metric_samples: vec![simple_sample(
@@ -993,6 +1021,120 @@ mod tests {
         actor.resampler_ts += interval;
         let snapshot = actor.resample(&mut subscriptions);
         assert_eq!(snapshot.get(&key), Some(&Some(7.0)));
+    }
+
+    /// What `key` reads on the tick after `messages` arrive, through a stream
+    /// that has been resampled before. `None` when the key is left out of the
+    /// snapshot.
+    fn resampled(
+        actor: &mut LogicalMeterActor<TokioSyncedClock>,
+        key: Key,
+        messages: Vec<ElectricalComponentTelemetry>,
+    ) -> Option<Option<f32>> {
+        let (tx, receiver) = broadcast::channel(messages.len().max(1));
+        let start = actor.resampler_ts;
+        let mut subscriptions =
+            HashMap::from([(key, attached_subscription(actor, key, receiver, start))]);
+        for message in messages {
+            tx.send(message).unwrap();
+        }
+        actor.resampler_ts += actor.config.resampling_interval;
+        actor.resample(&mut subscriptions).get(&key).copied()
+    }
+
+    /// A message from component 3 with one SoC sample of `value` at
+    /// `timestamp`, carrying `bounds` as its bounds entries.
+    fn soc_telemetry(
+        timestamp: DateTime<Utc>,
+        value: f32,
+        bounds: Vec<(Option<f32>, Option<f32>)>,
+    ) -> ElectricalComponentTelemetry {
+        use crate::client::proto::common::metrics::Bounds;
+        let bounds = bounds
+            .into_iter()
+            .map(|(lower, upper)| Bounds { lower, upper })
+            .collect();
+        ElectricalComponentTelemetry {
+            electrical_component_id: 3,
+            metric_samples: vec![simple_sample(
+                Some(time::datetime_to_timestamp(timestamp)),
+                Metric::BatterySocPct,
+                value,
+                bounds,
+            )],
+            ..Default::default()
+        }
+    }
+
+    /// An actor with a configured default resampling function, `Average`, so a
+    /// test can check that a leaf ignores it.
+    fn averaging_actor() -> LogicalMeterActor<TokioSyncedClock> {
+        bare_actor_with(
+            LogicalMeterConfig::new(TimeDelta::try_seconds(1).unwrap())
+                .with_default_resampling_function(ResamplingFunction::Average),
+        )
+    }
+
+    fn battery_key(field: Field) -> Key {
+        Key {
+            component_id: 3,
+            field,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_bound_fields_read_the_first_bounds_entry() {
+        let mut actor = bare_actor();
+        let mid = actor.resampler_ts + TimeDelta::milliseconds(500);
+        let lower = battery_key(Field::LowerBound(Metric::BatterySocPct));
+        let upper = battery_key(Field::UpperBound(Metric::BatterySocPct));
+        let bounded = soc_telemetry(
+            mid,
+            50.0,
+            vec![(Some(10.0), Some(90.0)), (Some(0.0), Some(100.0))],
+        );
+
+        assert_eq!(
+            resampled(&mut actor, lower, vec![bounded.clone()]),
+            Some(Some(10.0))
+        );
+        assert_eq!(
+            resampled(&mut actor, upper, vec![bounded.clone()]),
+            Some(Some(90.0))
+        );
+        let half_open = soc_telemetry(mid, 50.0, vec![(Some(10.0), None)]);
+        assert_eq!(
+            resampled(&mut actor, upper, vec![half_open]),
+            Some(None),
+            "a bounds entry without the limit reads None"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bound_fields_resample_with_the_last_value() {
+        // Averaging, the configured default here, would give 30 for the lower
+        // bound.
+        let mut actor = averaging_actor();
+        let lower = battery_key(Field::LowerBound(Metric::BatterySocPct));
+        let first = actor.resampler_ts + TimeDelta::milliseconds(200);
+        let second = actor.resampler_ts + TimeDelta::milliseconds(600);
+        let messages = vec![
+            soc_telemetry(first, 50.0, vec![(Some(20.0), Some(90.0))]),
+            soc_telemetry(second, 50.0, vec![(Some(40.0), Some(90.0))]),
+        ];
+        assert_eq!(resampled(&mut actor, lower, messages), Some(Some(40.0)));
+
+        let first = actor.resampler_ts + TimeDelta::milliseconds(200);
+        let second = actor.resampler_ts + TimeDelta::milliseconds(600);
+        let messages = vec![
+            soc_telemetry(first, 50.0, vec![(Some(20.0), Some(90.0))]),
+            soc_telemetry(second, 50.0, vec![]),
+        ];
+        assert_eq!(
+            resampled(&mut actor, lower, messages),
+            Some(None),
+            "a later sample without bounds reads None, not the earlier bound"
+        );
     }
 
     #[tokio::test]
