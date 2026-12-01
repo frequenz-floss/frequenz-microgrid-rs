@@ -20,7 +20,7 @@ use crate::{
         pool_bounds_tracker::PoolBoundsTracker,
         pool_validation::validate_pool_ids,
         telemetry_tracker::battery_pool_telemetry_tracker::{
-            BatteryPoolSnapshot, BatteryPoolTelemetryTracker,
+            BatteryPoolSnapshot, BatteryPoolTelemetryTracker, InverterBatteryGroup,
         },
     },
     quantity::Power,
@@ -31,6 +31,8 @@ pub struct BatteryPool {
     component_ids: Option<BTreeSet<u64>>,
     client: MicrogridClientHandle,
     logical_meter: LogicalMeterHandle,
+    /// The pool's batteries, grouped with the inverters in front of them.
+    groups: Vec<InverterBatteryGroup>,
     snapshot_tx: Option<WeakCachingSender<BatteryPoolSnapshot>>,
     bounds_tx: Option<WeakCachingSender<Vec<Bounds<Power>>>>,
 }
@@ -43,45 +45,30 @@ impl BatteryPool {
         client: MicrogridClientHandle,
         logical_meter: LogicalMeterHandle,
     ) -> Result<Self, Error> {
-        let this = Self {
-            component_ids,
-            client,
-            logical_meter,
-            snapshot_tx: None,
-            bounds_tx: None,
-        };
-        validate_pool_ids(
-            &this.component_ids,
-            &this.get_all_battery_ids(),
-            "batteries",
-        )
-        .inspect_err(|e| tracing::error!("{e}"))?;
-        // Reject malformed or partial selections (e.g. only one battery of an
-        // inverter-battery group) at construction, rather than surfacing the
-        // error later from the spawned telemetry tracker as a closed stream.
-        // Errors are logged inside `inverter_battery_groups`.
-        BatteryPoolTelemetryTracker::inverter_battery_groups(
-            this.logical_meter.graph(),
-            &this.get_battery_ids(),
-        )?;
-        Ok(this)
-    }
-
-    fn get_all_battery_ids(&self) -> BTreeSet<u64> {
-        self.logical_meter
+        let all_battery_ids = logical_meter
             .graph()
             .components()
             .filter(|c| c.category() == ElectricalComponentCategory::Battery)
             .map(|c| c.id)
-            .collect()
-    }
-
-    pub(crate) fn get_battery_ids(&self) -> BTreeSet<u64> {
-        if let Some(ids) = &self.component_ids {
-            ids.clone()
-        } else {
-            self.get_all_battery_ids()
-        }
+            .collect();
+        validate_pool_ids(&component_ids, &all_battery_ids, "batteries")
+            .inspect_err(|e| tracing::error!("{e}"))?;
+        let battery_ids = component_ids.clone().unwrap_or(all_battery_ids);
+        // Reject malformed or partial selections (e.g. only one battery of an
+        // inverter-battery group) here, and keep the groups so they are derived
+        // only once. Errors are logged inside `inverter_battery_groups`.
+        let groups = BatteryPoolTelemetryTracker::inverter_battery_groups(
+            logical_meter.graph(),
+            &battery_ids,
+        )?;
+        Ok(Self {
+            component_ids,
+            client,
+            logical_meter,
+            groups,
+            snapshot_tx: None,
+            bounds_tx: None,
+        })
     }
 
     /// Returns a formula for the active power of the battery pool.
@@ -142,11 +129,10 @@ impl BatteryPool {
         // stop before this consumer has read anything.
         let rx = tx.subscribe_with_current();
         let tracker = BatteryPoolTelemetryTracker::new(
-            self.get_battery_ids(),
+            self.groups.clone(),
             Duration::from_secs(10),
             HealthyStates::BatteryPool.codes().clone(),
             self.client.clone(),
-            self.logical_meter.clone(),
             tx.clone(),
         );
         tokio::spawn(tracker.run());
