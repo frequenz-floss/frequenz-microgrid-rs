@@ -33,6 +33,37 @@ pub(crate) fn usable_capacity(groups: &[InverterBatteryGroup]) -> EngineFormula 
     total + zero_while_any(usable_capacities)
 }
 
+/// The pool's SoC in percent: each battery's SoC, scaled to its SoC bounds and
+/// clamped to 0-100 %, weighted by the battery's usable capacity.
+///
+/// A battery with a missing input does not count, and one whose bounds are
+/// equal or inverted has no weight. `None` when no battery counts, or when the
+/// usable capacity of those that do is zero.
+pub(crate) fn soc(groups: &[InverterBatteryGroup]) -> EngineFormula {
+    let (weighted, weights): (Vec<_>, Vec<_>) = per_battery(groups, |battery, gate| {
+        let usable = battery_usable_capacity(battery, gate);
+        let soc = leaf(battery, Field::Value(MetricPb::BatterySocPct));
+        (
+            (usable.clone() * battery_scaled_soc(battery)).coalesce(constant(0.0)),
+            // A battery whose SoC is missing leaves the weights too.
+            (usable * present(soc)).coalesce(constant(0.0)),
+        )
+    })
+    .unzip();
+    // Rounding can take the mean of SoCs clamped to 100 % a little above 100.
+    (sum(weighted) / sum(weights)).min(constant(100.0))
+}
+
+/// `(soc - lower) / max(upper - lower, 0) * 100`, clamped to 0-100 %, for one
+/// battery. `None` when the bounds are equal or inverted.
+fn battery_scaled_soc(battery: u64) -> EngineFormula {
+    let soc = leaf(battery, Field::Value(MetricPb::BatterySocPct));
+    let lower = leaf(battery, Field::LowerBound(MetricPb::BatterySocPct));
+    ((soc - lower) / soc_span(battery) * constant(100.0))
+        .max(constant(0.0))
+        .min(constant(100.0))
+}
+
 fn leaf(component_id: u64, field: Field) -> EngineFormula {
     EngineFormula::Component(Key {
         component_id,
@@ -42,6 +73,11 @@ fn leaf(component_id: u64, field: Field) -> EngineFormula {
 
 fn constant(value: f32) -> EngineFormula {
     EngineFormula::Constant(Some(value))
+}
+
+/// 1 while `expr` has a value, `None` while it has none.
+fn present(expr: EngineFormula) -> EngineFormula {
+    expr * constant(0.0) + constant(1.0)
 }
 
 /// 0 while at least one of `exprs` has a value, `None` while none has.
@@ -200,6 +236,102 @@ mod tests {
     ) -> Readings {
         readings.extend(more);
         readings
+    }
+
+    #[test]
+    fn soc_weights_each_battery_by_its_usable_capacity() {
+        let expr = soc(&[group(&[3], &[4, 5])]);
+        let readings = with_readings(
+            one_battery(10.0, 90.0, 50.0),
+            battery(5, 2000.0, 50.0, 100.0, 100.0),
+        );
+        // Battery 4: usable 800 Wh, scaled SoC 50 %. Battery 5: usable 1000 Wh,
+        // scaled SoC 100 %. (800 * 50 + 1000 * 100) / 1800, where weights of
+        // 1000 and 2000 Wh would give 83.3 %.
+        let value = evaluate(&expr, readings).unwrap();
+        assert!((value - 1400.0 / 18.0).abs() < 1e-3, "{value}");
+    }
+
+    #[test]
+    fn soc_of_full_batteries_does_not_round_above_100() {
+        let expr = soc(&[group(&[3], &[4, 5])]);
+        let readings = [
+            battery(4, 1997.0, 10.0, 90.0, 90.0),
+            battery(5, 10000.0, 20.0, 100.0, 100.0),
+            vec![healthy(3)],
+        ]
+        .concat();
+        // Without the clamp, f32 rounding gives 100.00001 for these batteries.
+        assert_eq!(evaluate(&expr, readings), Some(100.0));
+    }
+
+    #[test]
+    fn soc_scales_each_battery_to_its_bounds() {
+        let expr = soc(&[group(&[3], &[4])]);
+        assert_eq!(evaluate(&expr, one_battery(10.0, 90.0, 30.0)), Some(25.0));
+    }
+
+    #[test]
+    fn soc_drops_a_battery_without_soc_from_the_weights_too() {
+        let expr = soc(&[group(&[3], &[4, 5])]);
+        let readings = with_readings(
+            two_batteries(50.0, 100.0),
+            [missing(Field::Value(MetricPb::BatterySocPct))],
+        );
+        assert_eq!(
+            evaluate(&expr, readings),
+            Some(100.0),
+            "battery 4 must not stay in the weights"
+        );
+    }
+
+    #[test]
+    fn soc_drops_an_unhealthy_battery() {
+        let expr = soc(&[group(&[3], &[4, 5])]);
+        let readings = with_readings(two_batteries(50.0, 100.0), [unhealthy(4)]);
+        assert_eq!(evaluate(&expr, readings), Some(100.0));
+    }
+
+    #[test]
+    fn soc_needs_one_healthy_inverter_per_group() {
+        let expr = soc(&[group(&[3, 6], &[4, 5])]);
+        let one_of_two = with_readings(two_batteries(50.0, 100.0), [unhealthy(3), healthy(6)]);
+        let value = evaluate(&expr, one_of_two).unwrap();
+        assert!((value - 250.0 / 3.0).abs() < 1e-3, "{value}");
+        let none_of_two = with_readings(two_batteries(50.0, 100.0), [unhealthy(3), unhealthy(6)]);
+        assert_eq!(evaluate(&expr, none_of_two), None);
+    }
+
+    #[test]
+    fn soc_clamps_a_reading_outside_the_bounds() {
+        let expr = soc(&[group(&[3], &[4])]);
+        assert_eq!(evaluate(&expr, one_battery(10.0, 90.0, 5.0)), Some(0.0));
+        assert_eq!(evaluate(&expr, one_battery(10.0, 90.0, 95.0)), Some(100.0));
+    }
+
+    #[test]
+    fn soc_gives_no_weight_to_a_battery_with_equal_or_inverted_bounds() {
+        let expr = soc(&[group(&[3], &[4, 5])]);
+        for (lower, upper) in [(50.0, 50.0), (90.0, 10.0)] {
+            let readings = with_readings(
+                two_batteries(50.0, 100.0),
+                battery(5, 2000.0, lower, upper, 100.0),
+            );
+            assert_eq!(
+                evaluate(&expr, readings),
+                Some(50.0),
+                "battery 5 bounds {lower}-{upper}"
+            );
+        }
+    }
+
+    #[test]
+    fn soc_is_none_when_no_battery_counts() {
+        let expr = soc(&[group(&[3], &[4])]);
+        let unhealthy_inverter = with_readings(one_battery(10.0, 90.0, 50.0), [unhealthy(3)]);
+        assert_eq!(evaluate(&expr, unhealthy_inverter), None);
+        assert_eq!(evaluate(&expr, one_battery(50.0, 50.0, 50.0)), None);
+        assert_eq!(evaluate(&soc(&[]), []), None);
     }
 
     #[test]
