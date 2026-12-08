@@ -46,7 +46,7 @@ pub(crate) mod wall_clock_timer;
 
 mod microgrid;
 pub use microgrid::{
-    BatteryPool, BatteryPoolSnapshot, ComponentHealthPartition, InverterBatteryGroup,
+    BatteryPool, BatteryPoolSnapshot, ComponentHealthPartition, Grid, InverterBatteryGroup,
     InverterBatteryGroupStatus, Microgrid, PvPool, PvPoolSnapshot, SteamBoilerPool,
     SteamBoilerPoolSnapshot,
 };
