@@ -15,8 +15,8 @@ use super::{BaseValue, Percentage, Quantity, format_float};
 /// A power factor: the ratio of active power to apparent power, typically from
 /// -1 to 1.
 ///
-/// The sign convention `C` says what the sign means, for example
-/// [`ActivePowerDirection`].
+/// The sign convention `C` says what the sign means: [`ActivePowerDirection`]
+/// or [`LeadLag`].
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct PowerFactor<C: SignConvention> {
     value: f32,
@@ -35,6 +35,10 @@ pub trait SignConvention:
 pub(crate) enum SignConventionKind {
     /// The sign of the active power.
     ActivePowerDirection,
+    /// Positive while the active and reactive power have the same sign,
+    /// negative while their signs differ, and 1 while the reactive power is
+    /// zero and the active power is not.
+    LeadLag,
 }
 
 /// Gives a sign convention its kind. Being crate-private, it also seals
@@ -53,6 +57,22 @@ impl HasSignConventionKind for ActivePowerDirection {
 }
 
 impl SignConvention for ActivePowerDirection {}
+
+/// A power factor that is positive while the active and reactive power have the
+/// same sign, negative while their signs differ, 0 while the active power is
+/// zero and the reactive power is not, and 1 while the reactive power is zero
+/// and the active power is not.
+///
+/// Four-quadrant meters call same signs lagging and different signs leading,
+/// judging the current in the direction of the active power.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LeadLag;
+
+impl HasSignConventionKind for LeadLag {
+    const SIGN_CONVENTION_KIND: SignConventionKind = SignConventionKind::LeadLag;
+}
+
+impl SignConvention for LeadLag {}
 
 impl<C: SignConvention> PowerFactor<C> {
     /// A power factor of `value`. Values outside -1 to 1 are kept as they are.
