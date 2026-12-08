@@ -145,6 +145,19 @@ impl<Q: Quantity> From<Q> for FormulaOperand<Q> {
     }
 }
 
+/// The logical meter both formulas share; `None` when either has none, or they
+/// have different ones.
+fn shared_logical_meter(
+    ours: Option<mpsc::Sender<Instruction>>,
+    theirs: &Option<mpsc::Sender<Instruction>>,
+) -> Option<mpsc::Sender<Instruction>> {
+    ours.filter(|ours| {
+        theirs
+            .as_ref()
+            .is_some_and(|theirs| ours.same_channel(theirs))
+    })
+}
+
 impl<Q: Quantity> Formula<Q> {
     pub(crate) fn new(
         engine_formula: EngineFormula,
@@ -163,6 +176,24 @@ impl<Q: Quantity> Formula<Q> {
         &self.engine_formula
     }
 
+    /// A formula of `R` that `build` makes from this formula's expression and
+    /// `other`'s, for quantities the operators can't combine. `build` must give
+    /// an expression in `R`'s base unit. As with the operators, `subscribe()`
+    /// fails when the two come from different logical meters.
+    #[cfg_attr(not(test), allow(dead_code, reason = "used in the following commit"))]
+    pub(crate) fn combine_into<Q2: Quantity, R: Quantity>(
+        self,
+        other: Formula<Q2>,
+        build: impl FnOnce(EngineFormula, EngineFormula) -> EngineFormula,
+    ) -> Formula<R> {
+        let instructions_tx = shared_logical_meter(self.instructions_tx, &other.instructions_tx);
+        Formula {
+            engine_formula: build(self.engine_formula, other.engine_formula),
+            instructions_tx,
+            _quantity: PhantomData,
+        }
+    }
+
     fn map(self, f: impl FnOnce(EngineFormula) -> EngineFormula) -> Self {
         Self {
             engine_formula: f(self.engine_formula),
@@ -176,14 +207,8 @@ impl<Q: Quantity> Formula<Q> {
     fn take_operand(&mut self, operand: impl Into<FormulaOperand<Q>>) -> EngineFormula {
         match operand.into() {
             FormulaOperand::Formula(formula) => {
-                let same_meter = self
-                    .instructions_tx
-                    .as_ref()
-                    .zip(formula.instructions_tx.as_ref())
-                    .is_some_and(|(ours, theirs)| ours.same_channel(theirs));
-                if !same_meter {
-                    self.instructions_tx = None;
-                }
+                self.instructions_tx =
+                    shared_logical_meter(self.instructions_tx.take(), &formula.instructions_tx);
                 formula.engine_formula
             }
             FormulaOperand::Constant(value) => engine::Formula::Constant(Some(value.base_value())),
