@@ -53,7 +53,7 @@ cargo add --dev frequenz-microgrid --features test-utils
 - `Grid`: formulas for the active power and reactive power at the grid connection point.
 - `BatteryPool`, `PvPool` and `SteamBoilerPool`: aggregated active-power bounds and health-partitioned telemetry for a set of batteries, PV inverters or steam boilers. `BatteryPool` also has formulas for the pool's usable capacity and its capacity-weighted state of charge.
 - `MicrogridClientHandle`: cloneable low-level gRPC handle. It lists components and connections, streams component telemetry with automatic reconnect per stream, augments component bounds, and sets component active or reactive power.
-- Typed quantities — `Power`, `Current`, `Voltage`, `ReactivePower`, `Energy`, `Frequency`, `Percentage` — with unit conversions explicit at every API surface.
+- Typed quantities — `Power`, `Current`, `Voltage`, `ReactivePower`, `Energy`, `Frequency`, `Percentage`, `PowerFactor` — with unit conversions explicit at every API surface.
 
 Formulas compose without subscribing. `+`, `-`, `* f32`, `/ f32`, `* Percentage`, `coalesce`, `min`, `max` and `avg` build one expression. The logical meter evaluates it once per resampling tick, so all operands, of any metric, are read from the same tick's resampled values. The logical meter subscribes to a component only when a formula reads it, and to a `COALESCE` fallback only once the primary's value is missing. A component that no formula reads is unsubscribed after a few ticks.
 
