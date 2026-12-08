@@ -1070,6 +1070,16 @@ mod tests {
                 .unwrap()
                 .max(crate::quantity::Power::from_watts(1.0));
         assert!(same.subscribe().await.is_ok());
+
+        // Formulas of different quantities, combined crate-internally, too.
+        let reactive =
+            |lm: &LogicalMeterHandle| lm.grid::<crate::metric::AcPowerReactive>().unwrap();
+        let ratio = |p, q| p / q;
+        let mixed: Formula<f32> = grid().combine_into(reactive(&other), ratio);
+        let err = mixed.subscribe().await.unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::FormulaEngineError);
+        let same: Formula<f32> = grid().combine_into(reactive(&clone), ratio);
+        assert!(same.subscribe().await.is_ok());
     }
 
     #[track_caller]
