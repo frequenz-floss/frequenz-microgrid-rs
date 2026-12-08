@@ -50,7 +50,7 @@ cargo add --dev frequenz-microgrid --features test-utils
 ## What's included
 
 - `Microgrid` / `LogicalMeterHandle`: typed formulas for grid, battery, pv, chp, ev_charger, steam_boiler, consumer, producer, and individual components, parametrised over a metric.
-- `Grid`: formulas for the active power and reactive power at the grid connection point.
+- `Grid`: formulas for the active power, reactive power and power factor at the grid connection point.
 - `BatteryPool`, `PvPool` and `SteamBoilerPool`: aggregated active-power bounds and health-partitioned telemetry for a set of batteries, PV inverters or steam boilers. `BatteryPool` also has formulas for the pool's usable capacity and its capacity-weighted state of charge.
 - `MicrogridClientHandle`: cloneable low-level gRPC handle. It lists components and connections, streams component telemetry with automatic reconnect per stream, augments component bounds, and sets component active or reactive power.
 - Typed quantities — `Power`, `Current`, `Voltage`, `ReactivePower`, `Energy`, `Frequency`, `Percentage`, `PowerFactor` — with unit conversions explicit at every API surface.

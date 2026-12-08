@@ -180,7 +180,6 @@ impl<Q: Quantity> Formula<Q> {
     /// `other`'s, for quantities the operators can't combine. `build` must give
     /// an expression in `R`'s base unit. As with the operators, `subscribe()`
     /// fails when the two come from different logical meters.
-    #[cfg_attr(not(test), allow(dead_code, reason = "used in the following commit"))]
     pub(crate) fn combine_into<Q2: Quantity, R: Quantity>(
         self,
         other: Formula<Q2>,
