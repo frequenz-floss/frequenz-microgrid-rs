@@ -3,12 +3,19 @@
 
 //! Shared test helpers for the pool and logical-meter tests.
 
+use std::collections::BTreeSet;
+
 use chrono::TimeDelta;
 
 use crate::client::proto::common::metrics::{Bounds as PbBounds, Metric as MetricPb, MetricSample};
 use crate::client::proto::common::microgrid::electrical_components::ElectricalComponentTelemetry;
 use crate::client::test_utils::{MockComponent, MockMicrogridApiClient};
-use crate::{LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle};
+use crate::quantity::Quantity;
+use crate::{
+    Formula, InverterBatteryGroup, LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
+    Sample,
+};
+use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 /// Builds an [`ElectricalComponentTelemetry`] for `id` carrying a single
 /// active-power sample whose `bounds` are the given `(lower, upper)` pairs.
@@ -33,12 +40,17 @@ pub(crate) fn telem_with_power_bounds(
 }
 
 /// Builds client and logical-meter handles backed by the given mock graph.
+///
+/// The logical meter reads the mock's clock, so under paused time its
+/// resampling ticks and the mock's telemetry timestamps share one timeline.
 pub(crate) async fn handles(graph: MockComponent) -> (MicrogridClientHandle, LogicalMeterHandle) {
     let api = MockMicrogridApiClient::new(graph);
+    let clock = api.clock();
     let client = MicrogridClientHandle::new_from_client(api);
-    let lm = LogicalMeterHandle::try_new(
+    let lm = LogicalMeterHandle::try_new_with_clock(
         client.clone(),
         LogicalMeterConfig::new(TimeDelta::try_seconds(1).unwrap()),
+        clock,
     )
     .await
     .unwrap();
@@ -64,4 +76,25 @@ pub(crate) async fn last_snapshot<T: Clone>(
         }
     }
     latest.expect("a value should have been published")
+}
+
+/// An inverter-battery group of the given inverters and batteries.
+pub(crate) fn group(inverter_ids: &[u64], battery_ids: &[u64]) -> InverterBatteryGroup {
+    InverterBatteryGroup::new(
+        inverter_ids.iter().copied().collect::<BTreeSet<_>>(),
+        battery_ids.iter().copied().collect::<BTreeSet<_>>(),
+    )
+}
+
+/// The first `count` samples of `formula`, from a new subscription.
+pub(crate) async fn fetch_samples<Q: Quantity + 'static>(
+    formula: Formula<Q>,
+    count: usize,
+) -> Vec<Sample<Q>> {
+    let rx = formula.subscribe().await.unwrap();
+    BroadcastStream::new(rx)
+        .take(count)
+        .map(|sample| sample.unwrap())
+        .collect()
+        .await
 }
