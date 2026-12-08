@@ -6,7 +6,7 @@
 //! data to subscribers.
 
 use chrono::{DateTime, Utc};
-use frequenz_microgrid_formula_engine::{self as engine, Reading, ValueSource};
+use frequenz_microgrid_formula_engine::{Reading, ValueSource};
 use frequenz_resampling::ResamplingFunction;
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -18,7 +18,7 @@ use crate::client::proto::common::metrics::{
 };
 use crate::client::proto::time;
 use crate::health::is_healthy;
-use crate::logical_meter::formula::{Field, Key};
+use crate::logical_meter::formula::{EngineFormula, Field, Key};
 use crate::wall_clock_timer::{Clock, WallClockTimer};
 use crate::{
     Error, MicrogridClientHandle, Sample,
@@ -35,14 +35,14 @@ pub(crate) trait FormulaSink: Send {
 
 pub(crate) enum Instruction {
     SubscribeFormula {
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
         sink: Box<dyn FormulaSink>,
     },
 }
 
 /// One distinct expression and everyone listening to it.
 struct SubscribedFormula {
-    engine_formula: engine::Formula<f32, Key>,
+    engine_formula: EngineFormula,
     sinks: Vec<Box<dyn FormulaSink>>,
 }
 
@@ -474,7 +474,7 @@ impl<C: Clock> LogicalMeterActor<C> {
     /// are subscribed at once. Nothing is sent to the sinks.
     fn handle_subscribe_formula(
         &self,
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
         sink: Box<dyn FormulaSink>,
         formulas: &mut HashMap<String, SubscribedFormula>,
         subscriptions: &mut HashMap<Key, Option<ResampledStream>>,
@@ -604,6 +604,7 @@ mod tests {
     use super::*;
     use crate::health::{HealthyStates, test_utils::state_telemetry};
     use chrono::TimeDelta;
+    use frequenz_microgrid_formula_engine as engine;
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
     use tokio_stream::{StreamExt, wrappers::BroadcastStream};
@@ -691,7 +692,7 @@ mod tests {
         Some(stream)
     }
 
-    fn active_power_formula(formula: &str) -> engine::Formula<f32, Key> {
+    fn active_power_formula(formula: &str) -> EngineFormula {
         formula
             .parse::<engine::Formula<f32>>()
             .unwrap()

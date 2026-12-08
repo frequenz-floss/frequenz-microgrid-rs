@@ -2,7 +2,7 @@
 // Copyright © 2025 Frequenz Energy-as-a-Service GmbH
 
 use crate::client::proto::common::metrics::Metric as MetricPb;
-use crate::logical_meter::formula::{Field, Formula, Key};
+use crate::logical_meter::formula::{EngineFormula, Field, Formula, Key};
 use crate::metric::{FormulaKind, Metric};
 use crate::{
     client::MicrogridClientHandle,
@@ -239,7 +239,7 @@ impl LogicalMeterHandle {
     /// base unit.
     pub(crate) fn formula_from_engine<Q: crate::quantity::Quantity>(
         &self,
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
     ) -> Formula<Q> {
         Formula::new(engine_formula, self.instructions_tx.clone())
     }
@@ -254,7 +254,7 @@ impl LogicalMeterHandle {
 fn tag_components(
     generated: &frequenz_microgrid_component_graph::Formula,
     metric: MetricPb,
-) -> Result<engine::Formula<f32, Key>, engine::FormulaError> {
+) -> Result<EngineFormula, engine::FormulaError> {
     generated
         .to_string()
         .parse::<engine::Formula<f32>>()

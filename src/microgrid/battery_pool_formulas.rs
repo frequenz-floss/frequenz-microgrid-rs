@@ -9,15 +9,10 @@
 //! first bounds entry of a SoC sample is read, and a battery counts only while
 //! that entry has both limits.
 
-use frequenz_microgrid_formula_engine as engine;
-
 use crate::client::proto::common::metrics::Metric as MetricPb;
 use crate::health::HealthyStates;
-use crate::logical_meter::formula::{Field, Key};
+use crate::logical_meter::formula::{EngineFormula, Field, leaf};
 use crate::microgrid::InverterBatteryGroup;
-
-/// A formula engine expression over this crate's leaf keys.
-type EngineFormula = engine::Formula<f32, Key>;
 
 /// The pool's usable capacity in watt-hours: the sum over its batteries of
 /// `capacity * max(upper - lower, 0) / 100`, where `lower` and `upper` are the
@@ -62,13 +57,6 @@ fn battery_scaled_soc(battery: u64) -> EngineFormula {
     ((soc - lower) / soc_span(battery) * constant(100.0))
         .max(constant(0.0))
         .min(constant(100.0))
-}
-
-fn leaf(component_id: u64, field: Field) -> EngineFormula {
-    EngineFormula::Component(Key {
-        component_id,
-        field,
-    })
 }
 
 fn constant(value: f32) -> EngineFormula {
@@ -146,8 +134,9 @@ fn sum(terms: impl IntoIterator<Item = EngineFormula>) -> EngineFormula {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logical_meter::formula::Key;
     use crate::microgrid::test_utils::group;
-    use engine::Reading;
+    use frequenz_microgrid_formula_engine::Reading;
     use std::collections::HashMap;
 
     type Readings = Vec<(Key, Option<f32>)>;
