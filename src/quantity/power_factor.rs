@@ -32,7 +32,6 @@ pub trait SignConvention:
 }
 
 /// How a sign convention signs a power factor.
-#[expect(dead_code, reason = "used by Grid::power_factor, two commits on")]
 pub(crate) enum SignConventionKind {
     /// The sign of the active power.
     ActivePowerDirection,
@@ -41,7 +40,6 @@ pub(crate) enum SignConventionKind {
 /// Gives a sign convention its kind. Being crate-private, it also seals
 /// [`SignConvention`].
 pub(crate) trait HasSignConventionKind {
-    #[expect(dead_code, reason = "used by Grid::power_factor, two commits on")]
     const SIGN_CONVENTION_KIND: SignConventionKind;
 }
 
