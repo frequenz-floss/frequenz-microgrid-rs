@@ -62,6 +62,20 @@ impl Grid {
     /// not in the value: read it from the sign of `Q` (see
     /// [`Self::reactive_power`]).
     ///
+    /// With [`LeadLag`], the power factor is positive while `P` and `Q` have
+    /// the same sign, negative while their signs differ, 0 while `P` is zero
+    /// and `Q` is not, and 1 while `Q` is zero and `P` is not. Same signs are
+    /// what four-quadrant meters call lagging: the microgrid draws both powers,
+    /// like an inductive load, or feeds both in, like an over-excited
+    /// generator.
+    ///
+    /// There, lagging refers to the current in the direction of the active
+    /// power: into the microgrid while it draws power, out of it while it feeds
+    /// power in. While it feeds power in, that is the opposite of what the sign
+    /// of `Q` says about the current flowing into the microgrid. Some meters
+    /// sign the power factor this way in their IEEE mode; others sign it by the
+    /// reactive power alone.
+    ///
     /// `P` and `Q` are resampled before the division. Unless the logical meter
     /// is configured with another resampling function for them, they are
     /// averaged, and each value is the power factor of the average flow over
@@ -83,6 +97,7 @@ impl Grid {
     /// make the value inaccurate.
     ///
     /// [`ActivePowerDirection`]: crate::quantity::power_factor::ActivePowerDirection
+    /// [`LeadLag`]: crate::quantity::power_factor::LeadLag
     /// [`max_age_in_intervals`]: crate::LogicalMeterConfig::with_max_age_in_intervals
     /// [not known yet]: Formula#values-that-are-not-known-yet
     pub fn power_factor<C: SignConvention>(&self) -> Result<Formula<PowerFactor<C>>, Error> {
@@ -97,6 +112,7 @@ impl Grid {
 fn power_factor_expression<C: SignConvention>(p: EngineFormula, q: EngineFormula) -> EngineFormula {
     let power_factor = match C::SIGN_CONVENTION_KIND {
         SignConventionKind::ActivePowerDirection => active_power_direction_expression(p, q),
+        SignConventionKind::LeadLag => lead_lag_expression(p, q),
     };
     power_factor + EngineFormula::Constant(Some(0.0))
 }
@@ -114,6 +130,19 @@ fn active_power_direction_expression(p: EngineFormula, q: EngineFormula) -> Engi
         .min(EngineFormula::Constant(Some(1.0)))
 }
 
+/// Builds the lead/lag power factor: the one with the sign of the active power
+/// times the sign of `q`, so it has the sign of `p × q`, and 1 at `q = 0` with
+/// `p ≠ 0`.
+fn lead_lag_expression(p: EngineFormula, q: EngineFormula) -> EngineFormula {
+    // `x / MAX(x, -x)` is exactly 1 or -1 for any finite `x` other than 0.
+    let sign = |x: &EngineFormula| x.clone() / x.clone().max(-x.clone());
+    // At `q = 0`, `sign(q)` is 0 / 0 and has no value, so the sign of `p` takes
+    // its place: the active-power-direction value times its own sign is its
+    // magnitude.
+    let lead_lag = sign(&q).coalesce(sign(&p));
+    active_power_direction_expression(p, q) * lead_lag
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,7 +150,7 @@ mod tests {
     use crate::client::test_utils::MockComponent;
     use crate::logical_meter::formula::{Field, leaf};
     use crate::microgrid::test_utils::{evaluate, handles, key, last_sample};
-    use crate::quantity::power_factor::ActivePowerDirection;
+    use crate::quantity::power_factor::{ActivePowerDirection, LeadLag};
 
     /// Evaluates the power factor expression of the convention `C` with `p`
     /// and `q` as component 2's active and reactive power.
@@ -214,6 +243,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lead_lag_has_the_sign_of_p_times_q() {
+        for (p, q, pf) in [
+            (3000.0, 4000.0, 0.6),
+            (3000.0, -4000.0, -0.6),
+            (-3000.0, 4000.0, -0.6),
+            (-3000.0, -4000.0, 0.6),
+            (1234.5, 0.0, 1.0),
+            (-1234.5, 0.0, 1.0),
+            (0.0, 500.0, 0.0),
+            (0.0, -500.0, 0.0),
+        ] {
+            let lead_lag = evaluate_power_factor::<LeadLag>(Some(p), Some(q));
+            assert_eq!(lead_lag, Some(pf), "{p} {q}");
+        }
+    }
+
+    #[test]
+    fn lead_lag_takes_the_sign_of_tiny_reactive_power() {
+        // `q²` rounds to 0 here, so a sign computed through `SQRT(q²)` would be
+        // lost.
+        let lead_lag = evaluate_power_factor::<LeadLag>(Some(1000.0), Some(-1e-23));
+        assert_eq!(lead_lag, Some(-1.0));
+    }
+
+    #[test]
+    fn lead_lag_is_none_when_a_power_is_missing_or_both_are_zero() {
+        for (p, q) in [
+            (Some(0.0), Some(0.0)),
+            (None, Some(500.0)),
+            (Some(500.0), None),
+        ] {
+            let lead_lag = evaluate_power_factor::<LeadLag>(p, q);
+            assert_eq!(lead_lag, None, "{p:?} {q:?}");
+        }
+    }
+
     /// A grid connection point with two meters, 2 and 3, both connected
     /// directly to it. Meter 2 sends 4000 W and 1000 VAR, meter 3 sends -1000 W
     /// and 3000 VAR: 3000 W and 4000 VAR in all.
@@ -247,5 +313,19 @@ mod tests {
             reactive_power.value().map(|q| q.as_volt_amperes_reactive()),
             Some(4000.0)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn power_factor_conventions_differ_while_feeding_both_powers_in() {
+        let graph = MockComponent::grid(1).with_children(vec![
+            MockComponent::meter(2)
+                .with_power(vec![-3000.0; 10])
+                .with_reactive_power(vec![-4000.0; 10]),
+        ]);
+        let grid = Grid::new(handles(graph).await.1);
+        let direction = last_sample(grid.power_factor::<ActivePowerDirection>().unwrap(), 4).await;
+        let lead_lag = last_sample(grid.power_factor::<LeadLag>().unwrap(), 4).await;
+        assert_eq!(direction.value().map(|pf| pf.as_ratio()), Some(-0.6));
+        assert_eq!(lead_lag.value().map(|pf| pf.as_ratio()), Some(0.6));
     }
 }
