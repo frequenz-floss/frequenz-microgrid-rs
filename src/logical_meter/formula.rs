@@ -76,6 +76,17 @@ impl std::fmt::Display for Key {
     }
 }
 
+/// A formula engine expression over this crate's leaf keys.
+pub(crate) type EngineFormula = engine::Formula<f32, Key>;
+
+/// A leaf of an expression, reading `field` of the given component.
+pub(crate) fn leaf(component_id: u64, field: Field) -> EngineFormula {
+    EngineFormula::Component(Key {
+        component_id,
+        field,
+    })
+}
+
 /// A formula over component metrics, evaluated by the logical meter once per
 /// resampling tick.
 ///
@@ -106,7 +117,7 @@ impl std::fmt::Display for Key {
 /// does not move past it.
 #[derive(Clone)]
 pub struct Formula<Q: Quantity> {
-    engine_formula: engine::Formula<f32, Key>,
+    engine_formula: EngineFormula,
     /// The logical meter that evaluates this formula; `None` when its operands
     /// come from different logical meters.
     instructions_tx: Option<mpsc::Sender<Instruction>>,
@@ -136,7 +147,7 @@ impl<Q: Quantity> From<Q> for FormulaOperand<Q> {
 
 impl<Q: Quantity> Formula<Q> {
     pub(crate) fn new(
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
         instructions_tx: mpsc::Sender<Instruction>,
     ) -> Self {
         Self {
@@ -148,11 +159,11 @@ impl<Q: Quantity> Formula<Q> {
 
     /// The expression this formula evaluates.
     #[cfg(test)]
-    pub(crate) fn engine_formula(&self) -> &engine::Formula<f32, Key> {
+    pub(crate) fn engine_formula(&self) -> &EngineFormula {
         &self.engine_formula
     }
 
-    fn map(self, f: impl FnOnce(engine::Formula<f32, Key>) -> engine::Formula<f32, Key>) -> Self {
+    fn map(self, f: impl FnOnce(EngineFormula) -> EngineFormula) -> Self {
         Self {
             engine_formula: f(self.engine_formula),
             ..self
@@ -162,7 +173,7 @@ impl<Q: Quantity> Formula<Q> {
     /// Returns the operand's expression. A formula operand from another logical
     /// meter, or one that already mixes meters, clears this formula's logical
     /// meter, so `subscribe()` fails.
-    fn take_operand(&mut self, operand: impl Into<FormulaOperand<Q>>) -> engine::Formula<f32, Key> {
+    fn take_operand(&mut self, operand: impl Into<FormulaOperand<Q>>) -> EngineFormula {
         match operand.into() {
             FormulaOperand::Formula(formula) => {
                 let same_meter = self
@@ -182,10 +193,7 @@ impl<Q: Quantity> Formula<Q> {
     fn combine(
         mut self,
         other: impl Into<FormulaOperand<Q>>,
-        build: impl FnOnce(
-            engine::Formula<f32, Key>,
-            engine::Formula<f32, Key>,
-        ) -> engine::Formula<f32, Key>,
+        build: impl FnOnce(EngineFormula, EngineFormula) -> EngineFormula,
     ) -> Self {
         let rhs = self.take_operand(other);
         self.map(|lhs| build(lhs, rhs))
