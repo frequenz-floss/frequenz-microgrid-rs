@@ -196,8 +196,7 @@ mod tests {
     use super::BatteryPool;
     use crate::client::proto::common::microgrid::electrical_components::ElectricalComponentStateCode;
     use crate::client::test_utils::MockComponent;
-    use crate::microgrid::test_utils::{fetch_samples, handles, last_snapshot};
-    use crate::{Formula, Sample, quantity::Quantity};
+    use crate::microgrid::test_utils::{handles, last_sample, last_snapshot};
 
     /// grid → meter, with no batteries anywhere.
     fn battery_less_graph() -> MockComponent {
@@ -276,12 +275,6 @@ mod tests {
                         .with_state(battery_5_state),
                 ]),
         ])])
-    }
-
-    /// The last of the first `count` samples of `formula`. The first samples of
-    /// a subscription can be `None` while its components are being subscribed.
-    async fn last_sample<Q: Quantity + 'static>(formula: Formula<Q>, count: usize) -> Sample<Q> {
-        fetch_samples(formula, count).await.pop().unwrap()
     }
 
     #[tokio::test(start_paused = true)]

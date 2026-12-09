@@ -1,15 +1,17 @@
 // License: MIT
 // Copyright © 2026 Frequenz Energy-as-a-Service GmbH
 
-//! Shared test helpers for the pool and logical-meter tests.
+//! Shared test helpers for the microgrid and logical-meter tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::TimeDelta;
+use frequenz_microgrid_formula_engine::Reading;
 
 use crate::client::proto::common::metrics::{Bounds as PbBounds, Metric as MetricPb, MetricSample};
 use crate::client::proto::common::microgrid::electrical_components::ElectricalComponentTelemetry;
 use crate::client::test_utils::{MockComponent, MockMicrogridApiClient};
+use crate::logical_meter::formula::{EngineFormula, Field, Key};
 use crate::quantity::Quantity;
 use crate::{
     Formula, InverterBatteryGroup, LogicalMeterConfig, LogicalMeterHandle, MicrogridClientHandle,
@@ -97,4 +99,34 @@ pub(crate) async fn fetch_samples<Q: Quantity + 'static>(
         .map(|sample| sample.unwrap())
         .collect()
         .await
+}
+
+/// The last of the first `count` samples of `formula`. The first samples of a
+/// subscription can be `None` while its components are being subscribed.
+pub(crate) async fn last_sample<Q: Quantity + 'static>(
+    formula: Formula<Q>,
+    count: usize,
+) -> Sample<Q> {
+    fetch_samples(formula, count).await.pop().unwrap()
+}
+
+/// The key of a leaf reading `field` of the given component.
+pub(crate) fn key(component_id: u64, field: Field) -> Key {
+    Key {
+        component_id,
+        field,
+    }
+}
+
+/// Evaluates `expr` against `readings`; later readings of a key replace earlier
+/// ones.
+pub(crate) fn evaluate(
+    expr: &EngineFormula,
+    readings: impl IntoIterator<Item = (Key, Option<f32>)>,
+) -> Option<f32> {
+    let mut values: HashMap<Key, Option<f32>> = readings.into_iter().collect();
+    match expr.evaluate(&mut values).unwrap() {
+        Reading::Known(value) => value,
+        Reading::Unknown => panic!("every leaf must have a reading"),
+    }
 }
