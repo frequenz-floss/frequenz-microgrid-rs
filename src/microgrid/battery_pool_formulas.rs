@@ -135,18 +135,9 @@ fn sum(terms: impl IntoIterator<Item = EngineFormula>) -> EngineFormula {
 mod tests {
     use super::*;
     use crate::logical_meter::formula::Key;
-    use crate::microgrid::test_utils::group;
-    use frequenz_microgrid_formula_engine::Reading;
-    use std::collections::HashMap;
+    use crate::microgrid::test_utils::{evaluate, group, key};
 
     type Readings = Vec<(Key, Option<f32>)>;
-
-    fn key(component_id: u64, field: Field) -> Key {
-        Key {
-            component_id,
-            field,
-        }
-    }
 
     /// A healthy battery's readings: capacity in Wh, SoC bounds and SoC in
     /// percent.
@@ -202,19 +193,6 @@ mod tests {
         let mut readings = one_battery(10.0, 90.0, soc_4);
         readings.extend(battery(5, 2000.0, 20.0, 100.0, soc_5));
         readings
-    }
-
-    /// Evaluates `expr` against `readings`; later readings of a key replace
-    /// earlier ones.
-    fn evaluate(
-        expr: &EngineFormula,
-        readings: impl IntoIterator<Item = (Key, Option<f32>)>,
-    ) -> Option<f32> {
-        let mut values: HashMap<Key, Option<f32>> = readings.into_iter().collect();
-        match expr.evaluate(&mut values).unwrap() {
-            Reading::Known(value) => value,
-            Reading::Unknown => panic!("every leaf must have a reading"),
-        }
     }
 
     /// `readings` followed by `more`; [`evaluate`] lets a later reading of a
