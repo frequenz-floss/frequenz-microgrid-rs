@@ -14,6 +14,10 @@ pub(crate) mod test_utils;
 
 mod battery_pool;
 pub use battery_pool::BatteryPool;
+mod battery_pool_formulas;
+
+mod grid;
+pub use grid::Grid;
 
 mod pv_pool;
 pub use pv_pool::PvPool;
@@ -87,6 +91,11 @@ impl Microgrid {
     /// Returns a handle to the logical meter.
     pub fn logical_meter(&self) -> LogicalMeterHandle {
         self.logical_meter.clone()
+    }
+
+    /// Returns the microgrid's connection to the grid.
+    pub fn grid(&self) -> Grid {
+        Grid::new(self.logical_meter.clone())
     }
 
     pub fn battery_pool(&self, component_ids: Option<Vec<u64>>) -> Result<BatteryPool, Error> {

@@ -18,7 +18,7 @@ Stream the grid's active power once per second:
 
 ```rust , ignore
 use chrono::TimeDelta;
-use frequenz_microgrid::{Error, LogicalMeterConfig, Microgrid, metric};
+use frequenz_microgrid::{Error, LogicalMeterConfig, Microgrid};
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -28,11 +28,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
 
-    let mut grid = microgrid
-        .logical_meter()
-        .grid::<metric::AcPowerActive>()?
-        .subscribe()
-        .await?;
+    let mut grid = microgrid.grid().power()?.subscribe().await?;
 
     while let Ok(sample) = grid.recv().await {
         println!("{:?}: {:?}", sample.timestamp(), sample.value());
@@ -54,9 +50,10 @@ cargo add --dev frequenz-microgrid --features test-utils
 ## What's included
 
 - `Microgrid` / `LogicalMeterHandle`: typed formulas for grid, battery, pv, chp, ev_charger, steam_boiler, consumer, producer, and individual components, parametrised over a metric.
-- `BatteryPool`, `PvPool` and `SteamBoilerPool`: aggregated active-power bounds and health-partitioned telemetry for a set of batteries, PV inverters or steam boilers.
+- `Grid`: formulas for the active power, reactive power and power factor at the grid connection point.
+- `BatteryPool`, `PvPool` and `SteamBoilerPool`: aggregated active-power bounds and health-partitioned telemetry for a set of batteries, PV inverters or steam boilers. `BatteryPool` also has formulas for the pool's usable capacity and its capacity-weighted state of charge.
 - `MicrogridClientHandle`: cloneable low-level gRPC handle. It lists components and connections, streams component telemetry with automatic reconnect per stream, augments component bounds, and sets component active or reactive power.
-- Typed quantities — `Power`, `Current`, `Voltage`, `ReactivePower`, `Energy`, `Frequency`, `Percentage` — with unit conversions explicit at every API surface.
+- Typed quantities — `Power`, `Current`, `Voltage`, `ReactivePower`, `Energy`, `Frequency`, `Percentage`, `PowerFactor` — with unit conversions explicit at every API surface.
 
 Formulas compose without subscribing. `+`, `-`, `* f32`, `/ f32`, `* Percentage`, `coalesce`, `min`, `max` and `avg` build one expression. The logical meter evaluates it once per resampling tick, so all operands, of any metric, are read from the same tick's resampled values. The logical meter subscribes to a component only when a formula reads it, and to a `COALESCE` fallback only once the primary's value is missing. A component that no formula reads is unsubscribed after a few ticks.
 

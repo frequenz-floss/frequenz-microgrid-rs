@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use frequenz_microgrid_formula_engine as engine;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::health::HealthyStates;
 use crate::{
     Error, Sample,
     client::proto::common::metrics::Metric as MetricPb,
@@ -25,21 +26,65 @@ use crate::{
 /// samples.
 const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 
-/// A component leaf of a formula expression: one metric of one component.
+/// What a formula leaf reads from a component.
+///
+/// Bound and health leaves resample with the last value seen. The configured
+/// resampling functions apply to metric values only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Field {
+    /// The value of the component's sample of the metric.
+    Value(MetricPb),
+    /// The lower limit of the first bounds entry of the metric's sample.
+    LowerBound(MetricPb),
+    /// The upper limit of the first bounds entry of the metric's sample.
+    UpperBound(MetricPb),
+    /// 1 while [`is_healthy`](crate::health::is_healthy) accepts the
+    /// component's latest message with these healthy states. `None` otherwise,
+    /// and once no message has come for `max_age_in_intervals` intervals.
+    Health(HealthyStates),
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Field::Value(metric) => f.write_str(metric_name(*metric)),
+            Field::LowerBound(metric) => write!(f, "{}.lower", metric_name(*metric)),
+            Field::UpperBound(metric) => write!(f, "{}.upper", metric_name(*metric)),
+            Field::Health(states) => write!(f, "HEALTH({states})"),
+        }
+    }
+}
+
+/// The metric's proto name without its `METRIC_` prefix.
+fn metric_name(metric: MetricPb) -> &'static str {
+    let name = metric.as_str_name();
+    name.strip_prefix("METRIC_").unwrap_or(name)
+}
+
+/// A component leaf of a formula expression: one field on one component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
-    /// The metric read from the component.
-    pub metric: MetricPb,
     /// The component's id.
     pub component_id: u64,
+    /// What is read from the component.
+    pub field: Field,
 }
 
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let metric = self.metric.as_str_name();
-        let metric = metric.strip_prefix("METRIC_").unwrap_or(metric);
-        write!(f, "{}:{}", self.component_id, metric)
+        write!(f, "{}:{}", self.component_id, self.field)
     }
+}
+
+/// A formula engine expression over this crate's leaf keys.
+pub(crate) type EngineFormula = engine::Formula<f32, Key>;
+
+/// A leaf of an expression, reading `field` of the given component.
+pub(crate) fn leaf(component_id: u64, field: Field) -> EngineFormula {
+    EngineFormula::Component(Key {
+        component_id,
+        field,
+    })
 }
 
 /// A formula over component metrics, evaluated by the logical meter once per
@@ -72,7 +117,7 @@ impl std::fmt::Display for Key {
 /// does not move past it.
 #[derive(Clone)]
 pub struct Formula<Q: Quantity> {
-    engine_formula: engine::Formula<f32, Key>,
+    engine_formula: EngineFormula,
     /// The logical meter that evaluates this formula; `None` when its operands
     /// come from different logical meters.
     instructions_tx: Option<mpsc::Sender<Instruction>>,
@@ -100,9 +145,22 @@ impl<Q: Quantity> From<Q> for FormulaOperand<Q> {
     }
 }
 
+/// The logical meter both formulas share; `None` when either has none, or they
+/// have different ones.
+fn shared_logical_meter(
+    ours: Option<mpsc::Sender<Instruction>>,
+    theirs: &Option<mpsc::Sender<Instruction>>,
+) -> Option<mpsc::Sender<Instruction>> {
+    ours.filter(|ours| {
+        theirs
+            .as_ref()
+            .is_some_and(|theirs| ours.same_channel(theirs))
+    })
+}
+
 impl<Q: Quantity> Formula<Q> {
     pub(crate) fn new(
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
         instructions_tx: mpsc::Sender<Instruction>,
     ) -> Self {
         Self {
@@ -114,11 +172,28 @@ impl<Q: Quantity> Formula<Q> {
 
     /// The expression this formula evaluates.
     #[cfg(test)]
-    pub(crate) fn engine_formula(&self) -> &engine::Formula<f32, Key> {
+    pub(crate) fn engine_formula(&self) -> &EngineFormula {
         &self.engine_formula
     }
 
-    fn map(self, f: impl FnOnce(engine::Formula<f32, Key>) -> engine::Formula<f32, Key>) -> Self {
+    /// A formula of `R` that `build` makes from this formula's expression and
+    /// `other`'s, for quantities the operators can't combine. `build` must give
+    /// an expression in `R`'s base unit. As with the operators, `subscribe()`
+    /// fails when the two come from different logical meters.
+    pub(crate) fn combine_into<Q2: Quantity, R: Quantity>(
+        self,
+        other: Formula<Q2>,
+        build: impl FnOnce(EngineFormula, EngineFormula) -> EngineFormula,
+    ) -> Formula<R> {
+        let instructions_tx = shared_logical_meter(self.instructions_tx, &other.instructions_tx);
+        Formula {
+            engine_formula: build(self.engine_formula, other.engine_formula),
+            instructions_tx,
+            _quantity: PhantomData,
+        }
+    }
+
+    fn map(self, f: impl FnOnce(EngineFormula) -> EngineFormula) -> Self {
         Self {
             engine_formula: f(self.engine_formula),
             ..self
@@ -128,17 +203,11 @@ impl<Q: Quantity> Formula<Q> {
     /// Returns the operand's expression. A formula operand from another logical
     /// meter, or one that already mixes meters, clears this formula's logical
     /// meter, so `subscribe()` fails.
-    fn take_operand(&mut self, operand: impl Into<FormulaOperand<Q>>) -> engine::Formula<f32, Key> {
+    fn take_operand(&mut self, operand: impl Into<FormulaOperand<Q>>) -> EngineFormula {
         match operand.into() {
             FormulaOperand::Formula(formula) => {
-                let same_meter = self
-                    .instructions_tx
-                    .as_ref()
-                    .zip(formula.instructions_tx.as_ref())
-                    .is_some_and(|(ours, theirs)| ours.same_channel(theirs));
-                if !same_meter {
-                    self.instructions_tx = None;
-                }
+                self.instructions_tx =
+                    shared_logical_meter(self.instructions_tx.take(), &formula.instructions_tx);
                 formula.engine_formula
             }
             FormulaOperand::Constant(value) => engine::Formula::Constant(Some(value.base_value())),
@@ -148,10 +217,7 @@ impl<Q: Quantity> Formula<Q> {
     fn combine(
         mut self,
         other: impl Into<FormulaOperand<Q>>,
-        build: impl FnOnce(
-            engine::Formula<f32, Key>,
-            engine::Formula<f32, Key>,
-        ) -> engine::Formula<f32, Key>,
+        build: impl FnOnce(EngineFormula, EngineFormula) -> EngineFormula,
     ) -> Self {
         let rhs = self.take_operand(other);
         self.map(|lhs| build(lhs, rhs))
@@ -278,5 +344,34 @@ impl<Q: Quantity + 'static> FormulaSink for QuantitySink<Q> {
         self.tx
             .send(Sample::new(timestamp, value.map(Q::from_base_value)))
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Key};
+    use crate::client::proto::common::metrics::Metric as MetricPb;
+    use crate::health::HealthyStates;
+
+    #[test]
+    fn key_renders_the_component_and_what_it_reads() {
+        let key = |field| Key {
+            component_id: 5,
+            field,
+        };
+        let soc = MetricPb::BatterySocPct;
+        assert_eq!(key(Field::Value(soc)).to_string(), "5:BATTERY_SOC_PCT");
+        assert_eq!(
+            key(Field::LowerBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.lower"
+        );
+        assert_eq!(
+            key(Field::UpperBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.upper"
+        );
+        assert_eq!(
+            key(Field::Health(HealthyStates::BatteryPool)).to_string(),
+            "5:HEALTH(BATTERY_POOL)"
+        );
     }
 }
