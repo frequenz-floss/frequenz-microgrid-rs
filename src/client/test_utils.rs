@@ -25,8 +25,8 @@ use crate::{
                 ElectricalComponent, ElectricalComponentCategory,
                 ElectricalComponentCategorySpecificInfo, ElectricalComponentConnection,
                 ElectricalComponentOperationalMode, ElectricalComponentStateCode,
-                ElectricalComponentStateSnapshot, ElectricalComponentTelemetry, Inverter,
-                InverterType, MetricConfigBounds,
+                ElectricalComponentStateSnapshot, ElectricalComponentTelemetry,
+                GridConnectionPoint, Inverter, InverterType, MetricConfigBounds,
                 electrical_component_category_specific_info::Kind,
             },
         },
@@ -369,6 +369,16 @@ impl MockComponent {
             .iter()
             .map(|f| Some(Frequency::from_hertz(*f)))
             .collect();
+        self
+    }
+
+    /// Sets the rated fuse current of a grid connection point, in amperes.
+    pub fn with_rated_fuse_current(mut self, amperes: u32) -> Self {
+        self.component.category_specific_info = Some(ElectricalComponentCategorySpecificInfo {
+            kind: Some(Kind::GridConnectionPoint(GridConnectionPoint {
+                rated_fuse_current: amperes,
+            })),
+        });
         self
     }
 
