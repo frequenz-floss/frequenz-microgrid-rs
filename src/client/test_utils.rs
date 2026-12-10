@@ -152,6 +152,12 @@ pub struct MockComponent {
     /// AC frequency samples, one entry per telemetry frame (parallel to
     /// `metrics`). Set via [`MockComponent::with_frequency`].
     frequency: Vec<Option<Frequency>>,
+    /// Per-phase current samples, one entry per telemetry frame (parallel
+    /// to `metrics`). Set via [`MockComponent::with_per_phase_current`].
+    per_phase_current: Vec<Option<(Current, Current, Current)>>,
+    /// Per-phase voltage samples, one entry per telemetry frame (parallel
+    /// to `metrics`). Set via [`MockComponent::with_per_phase_voltage`].
+    per_phase_voltage: Vec<Option<(Voltage, Voltage, Voltage)>>,
     /// Overrides the state code reported in each telemetry sample. `None`
     /// defaults to `Ready`.
     state_code: Option<ElectricalComponentStateCode>,
@@ -368,6 +374,49 @@ impl MockComponent {
         self.frequency = frequency
             .iter()
             .map(|f| Some(Frequency::from_hertz(*f)))
+            .collect();
+        self
+    }
+
+    /// Sets the three phase currents of each telemetry frame, as
+    /// `AcCurrentPhase1`, `AcCurrentPhase2` and `AcCurrentPhase3`. Pass
+    /// one triple per frame.
+    pub fn with_per_phase_current(mut self, current: Vec<(f32, f32, f32)>) -> Self {
+        // Extend `metrics` so every per-phase frame is still emitted even
+        // when no other metric is set for it (the per-phase samples live
+        // in a parallel array).
+        if current.len() > self.metrics.len() {
+            self.metrics.resize(current.len(), (None, None, None, None));
+        }
+        self.per_phase_current = current
+            .iter()
+            .map(|(p1, p2, p3)| {
+                Some((
+                    Current::from_amperes(*p1),
+                    Current::from_amperes(*p2),
+                    Current::from_amperes(*p3),
+                ))
+            })
+            .collect();
+        self
+    }
+
+    /// Sets the three phase-to-neutral voltages of each telemetry frame, as
+    /// `AcVoltagePhase1N`, `AcVoltagePhase2N` and `AcVoltagePhase3N`. Pass
+    /// one triple per frame.
+    pub fn with_per_phase_voltage(mut self, voltage: Vec<(f32, f32, f32)>) -> Self {
+        if voltage.len() > self.metrics.len() {
+            self.metrics.resize(voltage.len(), (None, None, None, None));
+        }
+        self.per_phase_voltage = voltage
+            .iter()
+            .map(|(p1, p2, p3)| {
+                Some((
+                    Voltage::from_volts(*p1),
+                    Voltage::from_volts(*p2),
+                    Voltage::from_volts(*p3),
+                ))
+            })
             .collect();
         self
     }
@@ -691,6 +740,8 @@ impl MicrogridApiClient for MockMicrogridApiClient {
         {
             let metrics = component.metrics.clone();
             let frequency = component.frequency.clone();
+            let per_phase_current = component.per_phase_current.clone();
+            let per_phase_voltage = component.per_phase_voltage.clone();
             let state_code = component
                 .state_code
                 .unwrap_or(ElectricalComponentStateCode::Ready);
@@ -792,6 +843,51 @@ impl MicrogridApiClient for MockMicrogridApiClient {
                             bounds: vec![],
                             connection: None,
                         });
+                    }
+                    // One sample per phase, for whichever of the two
+                    // per-phase triples this frame has.
+                    let per_phase = [
+                        per_phase_current.get(frame).and_then(|triple| {
+                            triple.map(|(p1, p2, p3)| {
+                                (
+                                    [
+                                        Metric::AcCurrentPhase1,
+                                        Metric::AcCurrentPhase2,
+                                        Metric::AcCurrentPhase3,
+                                    ],
+                                    [p1.as_amperes(), p2.as_amperes(), p3.as_amperes()],
+                                )
+                            })
+                        }),
+                        per_phase_voltage.get(frame).and_then(|triple| {
+                            triple.map(|(p1, p2, p3)| {
+                                (
+                                    [
+                                        Metric::AcVoltagePhase1N,
+                                        Metric::AcVoltagePhase2N,
+                                        Metric::AcVoltagePhase3N,
+                                    ],
+                                    [p1.as_volts(), p2.as_volts(), p3.as_volts()],
+                                )
+                            })
+                        }),
+                    ];
+                    for (phase_metrics, values) in per_phase.into_iter().flatten() {
+                        for (metric, value) in phase_metrics.into_iter().zip(values) {
+                            metric_samples.push(MetricSample {
+                                sample_time: ts,
+                                metric: metric as i32,
+                                value: Some(MetricValueVariant {
+                                    metric_value_variant: Some(
+                                        metric_value_variant::MetricValueVariant::SimpleMetric(
+                                            SimpleMetricValue { value },
+                                        ),
+                                    ),
+                                }),
+                                bounds: vec![],
+                                connection: None,
+                            });
+                        }
                     }
                     if let Some(Some(frequency)) = frequency.get(frame) {
                         metric_samples.push(MetricSample {

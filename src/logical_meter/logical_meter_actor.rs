@@ -575,7 +575,7 @@ mod tests {
             wait_for_open_streams,
         },
         logical_meter::formula::Formula,
-        quantity::{Frequency, Power, Quantity},
+        quantity::{Current, Frequency, Power, Quantity, Voltage},
     };
 
     /// What a [`RecordingSink`] was sent, shared with the test.
@@ -1504,6 +1504,59 @@ mod tests {
             first.value().is_some(),
             "expected a frequency value to be streamed for the grid",
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_actor_emits_samples_for_per_phase_formulas() {
+        // Each phase gets its own value, so a mixed-up phase shows up.
+        let meter = MockComponent::meter(2)
+            .with_per_phase_current(vec![(10.0, 20.0, 30.0); 8])
+            .with_per_phase_voltage(vec![(230.0, 231.0, 232.0); 8]);
+        let lm = new_handle(
+            meter,
+            LogicalMeterConfig::new(TimeDelta::try_seconds(1).unwrap()),
+            aligned_clock(),
+        )
+        .await;
+
+        let currents: Formula<Current> = lm.grid::<crate::metric::AcCurrentPhase1>().unwrap();
+        let mut phase1 = BroadcastStream::new(currents.subscribe().await.unwrap());
+        let mut phase2 = BroadcastStream::new(
+            lm.grid::<crate::metric::AcCurrentPhase2>()
+                .unwrap()
+                .subscribe()
+                .await
+                .unwrap(),
+        );
+        let mut phase3 = BroadcastStream::new(
+            lm.grid::<crate::metric::AcCurrentPhase3>()
+                .unwrap()
+                .subscribe()
+                .await
+                .unwrap(),
+        );
+        let voltage: Formula<Voltage> = lm.grid::<crate::metric::AcVoltagePhase2N>().unwrap();
+        let mut voltage2 = BroadcastStream::new(voltage.subscribe().await.unwrap());
+
+        for (stream, expected, what) in [
+            (&mut phase1, 10.0, "phase 1 current"),
+            (&mut phase2, 20.0, "phase 2 current"),
+            (&mut phase3, 30.0, "phase 3 current"),
+        ] {
+            let sample = next_sample(stream)
+                .await
+                .unwrap_or_else(|| panic!("no {what} sample"));
+            assert_eq!(
+                sample.value().map(|v| v.as_amperes()),
+                Some(expected),
+                "{what}",
+            );
+        }
+
+        let sample = next_sample(&mut voltage2)
+            .await
+            .expect("no phase 2 voltage sample");
+        assert_eq!(sample.value().map(|v| v.as_volts()), Some(231.0));
     }
 
     #[tokio::test(start_paused = true)]
