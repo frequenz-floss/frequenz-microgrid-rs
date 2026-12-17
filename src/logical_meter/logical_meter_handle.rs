@@ -2,7 +2,7 @@
 // Copyright © 2025 Frequenz Energy-as-a-Service GmbH
 
 use crate::client::proto::common::metrics::Metric as MetricPb;
-use crate::logical_meter::formula::{Field, Formula, Key};
+use crate::logical_meter::formula::{EngineFormula, Field, Formula, Key};
 use crate::metric::{FormulaKind, Metric};
 use crate::{
     client::MicrogridClientHandle,
@@ -239,7 +239,7 @@ impl LogicalMeterHandle {
     /// base unit.
     pub(crate) fn formula_from_engine<Q: crate::quantity::Quantity>(
         &self,
-        engine_formula: engine::Formula<f32, Key>,
+        engine_formula: EngineFormula,
     ) -> Formula<Q> {
         Formula::new(engine_formula, self.instructions_tx.clone())
     }
@@ -254,7 +254,7 @@ impl LogicalMeterHandle {
 fn tag_components(
     generated: &frequenz_microgrid_component_graph::Formula,
     metric: MetricPb,
-) -> Result<engine::Formula<f32, Key>, engine::FormulaError> {
+) -> Result<EngineFormula, engine::FormulaError> {
     generated
         .to_string()
         .parse::<engine::Formula<f32>>()
@@ -1069,6 +1069,16 @@ mod tests {
                 .grid::<crate::metric::AcPowerActive>()
                 .unwrap()
                 .max(crate::quantity::Power::from_watts(1.0));
+        assert!(same.subscribe().await.is_ok());
+
+        // Formulas of different quantities, combined crate-internally, too.
+        let reactive =
+            |lm: &LogicalMeterHandle| lm.grid::<crate::metric::AcPowerReactive>().unwrap();
+        let ratio = |p, q| p / q;
+        let mixed: Formula<f32> = grid().combine_into(reactive(&other), ratio);
+        let err = mixed.subscribe().await.unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::FormulaEngineError);
+        let same: Formula<f32> = grid().combine_into(reactive(&clone), ratio);
         assert!(same.subscribe().await.is_ok());
     }
 
