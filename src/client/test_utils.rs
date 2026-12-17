@@ -152,6 +152,15 @@ pub struct MockComponent {
     /// AC frequency samples, one entry per telemetry frame (parallel to
     /// `metrics`). Set via [`MockComponent::with_frequency`].
     frequency: Vec<Option<Frequency>>,
+    /// Battery SoC samples in percent, one entry per telemetry frame (parallel
+    /// to `metrics`). Set via [`MockComponent::with_soc`].
+    soc: Vec<f32>,
+    /// Bounds attached to every streamed SoC sample. Set via
+    /// [`MockComponent::add_sample_soc_bounds`]; empty by default.
+    sample_soc_bounds: Vec<Bounds>,
+    /// Battery capacity samples in watt-hours, one entry per telemetry frame
+    /// (parallel to `metrics`). Set via [`MockComponent::with_capacity`].
+    capacity: Vec<f32>,
     /// Overrides the state code reported in each telemetry sample. `None`
     /// defaults to `Ready`.
     state_code: Option<ElectricalComponentStateCode>,
@@ -359,17 +368,41 @@ impl MockComponent {
     }
 
     pub fn with_frequency(mut self, frequency: Vec<f32>) -> Self {
-        // Extend `metrics` so every frequency frame is still emitted even when
-        // no other metric is set for it (frequency lives in a parallel array).
-        if frequency.len() > self.metrics.len() {
-            self.metrics
-                .resize(frequency.len(), (None, None, None, None));
-        }
+        self.extend_frames(frequency.len());
         self.frequency = frequency
             .iter()
             .map(|f| Some(Frequency::from_hertz(*f)))
             .collect();
         self
+    }
+
+    /// Sends a SoC sample per frame, in percent, as a battery does.
+    pub fn with_soc(mut self, soc: Vec<f32>) -> Self {
+        self.extend_frames(soc.len());
+        self.soc = soc;
+        self
+    }
+
+    /// Attaches bounds from `lower` to `upper`, in percent, to every streamed
+    /// SoC sample. Call it again to attach another range.
+    pub fn add_sample_soc_bounds(mut self, lower: Option<f32>, upper: Option<f32>) -> Self {
+        self.sample_soc_bounds.push(Bounds { lower, upper });
+        self
+    }
+
+    /// Sends a battery capacity sample per frame, in watt-hours.
+    pub fn with_capacity(mut self, capacity: Vec<f32>) -> Self {
+        self.extend_frames(capacity.len());
+        self.capacity = capacity;
+        self
+    }
+
+    /// Adds empty frames up to `count`, so samples kept beside `metrics` are
+    /// still sent when no other metric is set for their frame.
+    fn extend_frames(&mut self, count: usize) {
+        if count > self.metrics.len() {
+            self.metrics.resize(count, (None, None, None, None));
+        }
     }
 
     /// Overrides the state code reported in each telemetry sample.
@@ -691,6 +724,9 @@ impl MicrogridApiClient for MockMicrogridApiClient {
         {
             let metrics = component.metrics.clone();
             let frequency = component.frequency.clone();
+            let soc = component.soc.clone();
+            let sample_soc_bounds = component.sample_soc_bounds.clone();
+            let capacity = component.capacity.clone();
             let state_code = component
                 .state_code
                 .unwrap_or(ElectricalComponentStateCode::Ready);
@@ -726,89 +762,60 @@ impl MicrogridApiClient for MockMicrogridApiClient {
                     });
                     let mut metric_samples = vec![];
                     if let Some(power) = metrics.0 {
-                        metric_samples.push(MetricSample {
-                            sample_time: ts,
-                            metric: Metric::AcPowerActive as i32,
-                            value: Some(MetricValueVariant {
-                                metric_value_variant: Some(
-                                    metric_value_variant::MetricValueVariant::SimpleMetric(
-                                        SimpleMetricValue {
-                                            value: power.as_watts(),
-                                        },
-                                    ),
-                                ),
-                            }),
-                            bounds: sample_power_bounds.clone(),
-                            connection: None,
-                        });
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::AcPowerActive,
+                            power.as_watts(),
+                            sample_power_bounds.clone(),
+                        ));
                     }
                     if let Some(reactive_power) = metrics.1 {
-                        metric_samples.push(MetricSample {
-                            sample_time: ts,
-                            metric: Metric::AcPowerReactive as i32,
-                            value: Some(MetricValueVariant {
-                                metric_value_variant: Some(
-                                    metric_value_variant::MetricValueVariant::SimpleMetric(
-                                        SimpleMetricValue {
-                                            value: reactive_power.as_volt_amperes_reactive(),
-                                        },
-                                    ),
-                                ),
-                            }),
-                            bounds: vec![],
-                            connection: None,
-                        });
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::AcPowerReactive,
+                            reactive_power.as_volt_amperes_reactive(),
+                            vec![],
+                        ));
                     }
                     if let Some(voltage) = metrics.2 {
-                        metric_samples.push(MetricSample {
-                            sample_time: ts,
-                            metric: Metric::AcVoltage as i32,
-                            value: Some(MetricValueVariant {
-                                metric_value_variant: Some(
-                                    metric_value_variant::MetricValueVariant::SimpleMetric(
-                                        SimpleMetricValue {
-                                            value: voltage.as_volts(),
-                                        },
-                                    ),
-                                ),
-                            }),
-                            bounds: vec![],
-                            connection: None,
-                        });
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::AcVoltage,
+                            voltage.as_volts(),
+                            vec![],
+                        ));
                     }
                     if let Some(current) = metrics.3 {
-                        metric_samples.push(MetricSample {
-                            sample_time: ts,
-                            metric: Metric::AcCurrent as i32,
-                            value: Some(MetricValueVariant {
-                                metric_value_variant: Some(
-                                    metric_value_variant::MetricValueVariant::SimpleMetric(
-                                        SimpleMetricValue {
-                                            value: current.as_amperes(),
-                                        },
-                                    ),
-                                ),
-                            }),
-                            bounds: vec![],
-                            connection: None,
-                        });
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::AcCurrent,
+                            current.as_amperes(),
+                            vec![],
+                        ));
                     }
                     if let Some(Some(frequency)) = frequency.get(frame) {
-                        metric_samples.push(MetricSample {
-                            sample_time: ts,
-                            metric: Metric::AcFrequency as i32,
-                            value: Some(MetricValueVariant {
-                                metric_value_variant: Some(
-                                    metric_value_variant::MetricValueVariant::SimpleMetric(
-                                        SimpleMetricValue {
-                                            value: frequency.as_hertz(),
-                                        },
-                                    ),
-                                ),
-                            }),
-                            bounds: vec![],
-                            connection: None,
-                        });
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::AcFrequency,
+                            frequency.as_hertz(),
+                            vec![],
+                        ));
+                    }
+                    if let Some(&soc) = soc.get(frame) {
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::BatterySocPct,
+                            soc,
+                            sample_soc_bounds.clone(),
+                        ));
+                    }
+                    if let Some(&capacity) = capacity.get(frame) {
+                        metric_samples.push(simple_sample(
+                            ts,
+                            Metric::BatteryCapacity,
+                            capacity,
+                            vec![],
+                        ));
                     }
 
                     let resp = ReceiveElectricalComponentTelemetryStreamResponse {
@@ -982,5 +989,25 @@ pub mod logging {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+}
+
+/// A sample of `metric` with a simple `value` at `ts`.
+pub(crate) fn simple_sample(
+    ts: Option<protobuf::Timestamp>,
+    metric: Metric,
+    value: f32,
+    bounds: Vec<Bounds>,
+) -> MetricSample {
+    MetricSample {
+        sample_time: ts,
+        metric: metric as i32,
+        value: Some(MetricValueVariant {
+            metric_value_variant: Some(metric_value_variant::MetricValueVariant::SimpleMetric(
+                SimpleMetricValue { value },
+            )),
+        }),
+        bounds,
+        connection: None,
     }
 }

@@ -47,7 +47,10 @@ impl LogicalMeterConfig {
     /// Sets the default resampling function.
     ///
     /// This function will be used for all metrics that do not have a specific
-    /// override set.
+    /// override set. The SoC bounds and the component health that
+    /// [`BatteryPool::capacity`](crate::BatteryPool::capacity) and
+    /// [`BatteryPool::soc`](crate::BatteryPool::soc) read always resample with
+    /// the last value seen.
     ///
     /// If no default resampling function is set, the logical meter will default
     /// to using the `Average` resampling function.
@@ -94,10 +97,13 @@ impl LogicalMeterConfig {
     /// that a `COALESCE` reads a fallback only if the operands before it are
     /// missing, and stops at an operand whose value is not known yet.
     ///
-    /// The count is kept per component and metric, so a metric that no formula
-    /// reads is dropped even if a formula reads another metric of the
-    /// component. One stream carries all metrics of a component, so dropping a
-    /// metric closes the stream only if nothing else receives from it.
+    /// The count is kept per component and per value read from it: a metric, or
+    /// a bound or health that a battery pool formula reads. So a metric that no
+    /// formula reads is dropped even if a formula reads another metric of the
+    /// component.
+    ///
+    /// One stream carries all metrics of a component, so dropping a metric
+    /// closes the stream only if nothing else receives from it.
     ///
     /// A subscription that is still waiting for the client is always kept;
     /// counting starts once it is attached. The first tick after the wall clock

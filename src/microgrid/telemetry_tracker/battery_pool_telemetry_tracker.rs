@@ -11,7 +11,7 @@ use std::{
 use frequenz_microgrid_component_graph::ComponentGraph;
 
 use crate::{
-    Error, LogicalMeterHandle, MicrogridClientHandle,
+    Error, MicrogridClientHandle,
     client::proto::common::microgrid::electrical_components::{
         ElectricalComponent, ElectricalComponentConnection, ElectricalComponentStateCode,
     },
@@ -54,30 +54,27 @@ impl BatteryPoolSnapshot {
 /// classification changes.
 #[derive(Clone)]
 pub(crate) struct BatteryPoolTelemetryTracker {
-    component_ids: BTreeSet<u64>,
+    groups: Vec<InverterBatteryGroup>,
     component_pool_status_tx: CachingSender<BatteryPoolSnapshot>,
     missing_data_tolerance: Duration,
     healthy_state_codes: HashSet<ElectricalComponentStateCode>,
     client: MicrogridClientHandle,
-    logical_meter: LogicalMeterHandle,
 }
 
 impl BatteryPoolTelemetryTracker {
     pub(crate) fn new(
-        component_ids: BTreeSet<u64>,
+        groups: Vec<InverterBatteryGroup>,
         missing_data_tolerance: Duration,
         healthy_state_codes: HashSet<ElectricalComponentStateCode>,
         client: MicrogridClientHandle,
-        logical_meter: LogicalMeterHandle,
         component_pool_status_tx: CachingSender<BatteryPoolSnapshot>,
     ) -> Self {
         Self {
-            component_ids,
+            groups,
             component_pool_status_tx,
             missing_data_tolerance,
             healthy_state_codes,
             client,
-            logical_meter,
         }
     }
 
@@ -178,18 +175,7 @@ impl BatteryPoolTelemetryTracker {
     }
 
     pub(crate) async fn run(self) {
-        // Errors are logged at source inside `inverter_battery_groups`.
-        let Ok(inverter_battery_group_ids) =
-            Self::inverter_battery_groups(self.logical_meter.graph(), &self.component_ids)
-        else {
-            // Construction (`BatteryPool::try_new`) already validated the
-            // topology, so this only fires on a transient graph-query failure.
-            // Return without publishing: dropping the sender closes the stream,
-            // which a subscriber can tell apart from a valid empty snapshot,
-            // instead of passing off a malformed pool as an empty one.
-            return;
-        };
-
+        let inverter_battery_group_ids = self.groups.clone();
         let is_empty_pool = inverter_battery_group_ids.is_empty();
 
         // Seed each group as all-unhealthy so the initial snapshot reflects the
@@ -278,8 +264,8 @@ impl BatteryPoolTelemetryTracker {
         // Reaching here means either every consumer dropped or every group
         // tracker exited — a normal shutdown, not an error.
         tracing::debug!(
-            "BatteryPoolTelemetryTracker (component IDs {:?}) stopped: all consumers or group trackers are gone.",
-            self.component_ids
+            "BatteryPoolTelemetryTracker (groups {:?}) stopped: all consumers or group trackers are gone.",
+            self.groups
         );
     }
 }

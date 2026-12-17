@@ -2,7 +2,7 @@
 // Copyright © 2025 Frequenz Energy-as-a-Service GmbH
 
 use crate::client::proto::common::metrics::Metric as MetricPb;
-use crate::logical_meter::formula::{Formula, Key};
+use crate::logical_meter::formula::{Field, Formula, Key};
 use crate::metric::{FormulaKind, Metric};
 use crate::{
     client::MicrogridClientHandle,
@@ -234,6 +234,16 @@ impl LogicalMeterHandle {
         Ok(Formula::new(engine_formula, self.instructions_tx.clone()))
     }
 
+    /// Wraps an expression built in this crate as a formula of `Q`, evaluated
+    /// by this handle's logical meter. The expression must evaluate in `Q`'s
+    /// base unit.
+    pub(crate) fn formula_from_engine<Q: crate::quantity::Quantity>(
+        &self,
+        engine_formula: engine::Formula<f32, Key>,
+    ) -> Formula<Q> {
+        Formula::new(engine_formula, self.instructions_tx.clone())
+    }
+
     /// Returns a reference to the component graph.
     pub fn graph(&self) -> &ComponentGraph<ElectricalComponent, ElectricalComponentConnection> {
         &self.graph
@@ -250,8 +260,8 @@ fn tag_components(
         .parse::<engine::Formula<f32>>()
         .map(|formula| {
             formula.map_components(|component_id| Key {
-                metric,
                 component_id,
+                field: Field::Value(metric),
             })
         })
 }
@@ -279,7 +289,6 @@ async fn build_component_graph(
 mod tests {
     use chrono::TimeDelta;
     use frequenz_resampling::ResamplingFunction;
-    use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
     use frequenz_microgrid_component_graph::ComponentGraphConfig;
 
@@ -291,6 +300,7 @@ mod tests {
             MockMicrogridApiClient, //
         },
         logical_meter::formula::Formula,
+        microgrid::test_utils::fetch_samples,
         quantity::Quantity,
     };
 
@@ -1060,19 +1070,6 @@ mod tests {
                 .unwrap()
                 .max(crate::quantity::Power::from_watts(1.0));
         assert!(same.subscribe().await.is_ok());
-    }
-
-    async fn fetch_samples<Q: Quantity + 'static>(
-        formula: Formula<Q>,
-        num_values: usize,
-    ) -> Vec<Sample<Q>> {
-        let rx = formula.subscribe().await.unwrap();
-
-        BroadcastStream::new(rx)
-            .take(num_values)
-            .map(|x| x.unwrap())
-            .collect()
-            .await
     }
 
     #[track_caller]

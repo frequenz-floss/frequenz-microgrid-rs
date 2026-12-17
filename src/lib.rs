@@ -41,6 +41,7 @@ pub use frequenz_microgrid_component_graph::ComponentGraphConfig;
 
 pub mod metric;
 
+pub(crate) mod health;
 pub(crate) mod wall_clock_timer;
 
 mod microgrid;

@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use frequenz_microgrid_formula_engine as engine;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::health::HealthyStates;
 use crate::{
     Error, Sample,
     client::proto::common::metrics::Metric as MetricPb,
@@ -25,20 +26,53 @@ use crate::{
 /// samples.
 const FORMULA_STREAM_CHANNEL_CAPACITY: usize = 100;
 
-/// A component leaf of a formula expression: one metric of one component.
+/// What a formula leaf reads from a component.
+///
+/// Bound and health leaves resample with the last value seen. The configured
+/// resampling functions apply to metric values only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Field {
+    /// The value of the component's sample of the metric.
+    Value(MetricPb),
+    /// The lower limit of the first bounds entry of the metric's sample.
+    LowerBound(MetricPb),
+    /// The upper limit of the first bounds entry of the metric's sample.
+    UpperBound(MetricPb),
+    /// 1 while [`is_healthy`](crate::health::is_healthy) accepts the
+    /// component's latest message with these healthy states. `None` otherwise,
+    /// and once no message has come for `max_age_in_intervals` intervals.
+    Health(HealthyStates),
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Field::Value(metric) => f.write_str(metric_name(*metric)),
+            Field::LowerBound(metric) => write!(f, "{}.lower", metric_name(*metric)),
+            Field::UpperBound(metric) => write!(f, "{}.upper", metric_name(*metric)),
+            Field::Health(states) => write!(f, "HEALTH({states})"),
+        }
+    }
+}
+
+/// The metric's proto name without its `METRIC_` prefix.
+fn metric_name(metric: MetricPb) -> &'static str {
+    let name = metric.as_str_name();
+    name.strip_prefix("METRIC_").unwrap_or(name)
+}
+
+/// A component leaf of a formula expression: one field on one component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
-    /// The metric read from the component.
-    pub metric: MetricPb,
     /// The component's id.
     pub component_id: u64,
+    /// What is read from the component.
+    pub field: Field,
 }
 
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let metric = self.metric.as_str_name();
-        let metric = metric.strip_prefix("METRIC_").unwrap_or(metric);
-        write!(f, "{}:{}", self.component_id, metric)
+        write!(f, "{}:{}", self.component_id, self.field)
     }
 }
 
@@ -278,5 +312,34 @@ impl<Q: Quantity + 'static> FormulaSink for QuantitySink<Q> {
         self.tx
             .send(Sample::new(timestamp, value.map(Q::from_base_value)))
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, Key};
+    use crate::client::proto::common::metrics::Metric as MetricPb;
+    use crate::health::HealthyStates;
+
+    #[test]
+    fn key_renders_the_component_and_what_it_reads() {
+        let key = |field| Key {
+            component_id: 5,
+            field,
+        };
+        let soc = MetricPb::BatterySocPct;
+        assert_eq!(key(Field::Value(soc)).to_string(), "5:BATTERY_SOC_PCT");
+        assert_eq!(
+            key(Field::LowerBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.lower"
+        );
+        assert_eq!(
+            key(Field::UpperBound(soc)).to_string(),
+            "5:BATTERY_SOC_PCT.upper"
+        );
+        assert_eq!(
+            key(Field::Health(HealthyStates::BatteryPool)).to_string(),
+            "5:HEALTH(BATTERY_POOL)"
+        );
     }
 }
