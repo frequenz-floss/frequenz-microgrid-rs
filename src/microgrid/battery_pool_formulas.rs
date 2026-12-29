@@ -9,15 +9,10 @@
 //! first bounds entry of a SoC sample is read, and a battery counts only while
 //! that entry has both limits.
 
-use frequenz_microgrid_formula_engine as engine;
-
 use crate::client::proto::common::metrics::Metric as MetricPb;
 use crate::health::HealthyStates;
-use crate::logical_meter::formula::{Field, Key};
+use crate::logical_meter::formula::{EngineFormula, Field, leaf};
 use crate::microgrid::InverterBatteryGroup;
-
-/// A formula engine expression over this crate's leaf keys.
-type EngineFormula = engine::Formula<f32, Key>;
 
 /// The pool's usable capacity in watt-hours: the sum over its batteries of
 /// `capacity * max(upper - lower, 0) / 100`, where `lower` and `upper` are the
@@ -62,13 +57,6 @@ fn battery_scaled_soc(battery: u64) -> EngineFormula {
     ((soc - lower) / soc_span(battery) * constant(100.0))
         .max(constant(0.0))
         .min(constant(100.0))
-}
-
-fn leaf(component_id: u64, field: Field) -> EngineFormula {
-    EngineFormula::Component(Key {
-        component_id,
-        field,
-    })
 }
 
 fn constant(value: f32) -> EngineFormula {
@@ -146,18 +134,10 @@ fn sum(terms: impl IntoIterator<Item = EngineFormula>) -> EngineFormula {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::microgrid::test_utils::group;
-    use engine::Reading;
-    use std::collections::HashMap;
+    use crate::logical_meter::formula::Key;
+    use crate::microgrid::test_utils::{evaluate, group, key};
 
     type Readings = Vec<(Key, Option<f32>)>;
-
-    fn key(component_id: u64, field: Field) -> Key {
-        Key {
-            component_id,
-            field,
-        }
-    }
 
     /// A healthy battery's readings: capacity in Wh, SoC bounds and SoC in
     /// percent.
@@ -213,19 +193,6 @@ mod tests {
         let mut readings = one_battery(10.0, 90.0, soc_4);
         readings.extend(battery(5, 2000.0, 20.0, 100.0, soc_5));
         readings
-    }
-
-    /// Evaluates `expr` against `readings`; later readings of a key replace
-    /// earlier ones.
-    fn evaluate(
-        expr: &EngineFormula,
-        readings: impl IntoIterator<Item = (Key, Option<f32>)>,
-    ) -> Option<f32> {
-        let mut values: HashMap<Key, Option<f32>> = readings.into_iter().collect();
-        match expr.evaluate(&mut values).unwrap() {
-            Reading::Known(value) => value,
-            Reading::Unknown => panic!("every leaf must have a reading"),
-        }
     }
 
     /// `readings` followed by `more`; [`evaluate`] lets a later reading of a

@@ -391,6 +391,7 @@ mod energy;
 mod frequency;
 mod percentage;
 mod power;
+pub mod power_factor;
 mod reactive_power;
 mod voltage;
 
@@ -399,12 +400,16 @@ pub use energy::Energy;
 pub use frequency::Frequency;
 pub use percentage::Percentage;
 pub use power::Power;
+pub use power_factor::PowerFactor;
 pub use reactive_power::ReactivePower;
 pub use voltage::Voltage;
 
 #[cfg(test)]
 mod tests {
-    use super::{BaseValue, Current, Frequency, Percentage, Power, ReactivePower, Voltage};
+    use super::{
+        BaseValue, Current, Frequency, Percentage, Power, PowerFactor, ReactivePower, Voltage,
+        power_factor::ActivePowerDirection,
+    };
 
     #[test]
     fn base_values_are_the_base_units() {
@@ -417,6 +422,10 @@ mod tests {
         );
         assert_eq!(Frequency::from_hertz(50.0).base_value(), 50.0);
         assert_eq!(Percentage::from_percentage(50.0).base_value(), 50.0);
+        assert_eq!(
+            PowerFactor::<ActivePowerDirection>::from_ratio(0.5).base_value(),
+            0.5
+        );
         assert_eq!(1.5_f32.base_value(), 1.5);
         assert_eq!(Power::from_base_value(7.0), Power::from_watts(7.0));
         assert_eq!(f32::from_base_value(7.0), 7.0);
