@@ -4,6 +4,10 @@
 
 The logical meter now evaluates formulas once per resampling tick, against one snapshot of component data. Composed formulas no longer subscribe to each operand separately, and the logical meter subscribes to a component only when a formula reads it.
 
+This release also adds setting the active and reactive power of components, formulas for a battery pool's usable capacity and state of charge, a `Grid` with power, reactive power and power factor formulas, and connection settings for the microgrid client. It fixes several problems with telemetry streams that fail, or that nothing reads any more.
+
+This release has breaking changes, most of them in the formula API: see Upgrading.
+
 ## Upgrading
 
 - `Formula<Q>` is now a struct with one type parameter instead of the `Formula<QOut, QIn1, QIn2>` enum.
