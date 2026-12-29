@@ -1,6 +1,6 @@
 [package]
 name = "frequenz-microgrid"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.90"
 description = "A high-level interface to the Frequenz Microgrid API."
