@@ -5,10 +5,11 @@
 
 use crate::{
     Error, Formula, LogicalMeterHandle,
+    client::{ElectricalComponent, ElectricalComponentCategory},
     logical_meter::formula::EngineFormula,
     metric,
     quantity::{
-        Power, PowerFactor, ReactivePower,
+        Current, Power, PowerFactor, ReactivePower,
         power_factor::{SignConvention, SignConventionKind},
     },
 };
@@ -104,6 +105,29 @@ impl Grid {
         Ok(self
             .power()?
             .combine_into(self.reactive_power()?, power_factor_expression::<C>))
+    }
+
+    /// Returns the rated fuse current of the grid connection point.
+    ///
+    /// This is the highest current that the fuse is designed to carry
+    /// safely under normal operating conditions. It applies to each of the
+    /// three phases on its own, for current flowing in or out.
+    ///
+    /// Returns 0 A if the API reports a rating of 0, or no rating. The API
+    /// does not distinguish the two.
+    ///
+    /// There is always exactly one grid connection point to read: a
+    /// [`Microgrid`](crate::Microgrid) can't be created while the API
+    /// reports none, or more than one.
+    pub fn rated_fuse_current(&self) -> Current {
+        self.logical_meter
+            .graph()
+            .components()
+            .find(|component| {
+                component.category() == ElectricalComponentCategory::GridConnectionPoint
+            })
+            .and_then(ElectricalComponent::rated_fuse_current)
+            .unwrap_or_default()
     }
 }
 
@@ -327,5 +351,21 @@ mod tests {
         let lead_lag = last_sample(grid.power_factor::<LeadLag>().unwrap(), 4).await;
         assert_eq!(direction.value().map(|pf| pf.as_ratio()), Some(-0.6));
         assert_eq!(lead_lag.value().map(|pf| pf.as_ratio()), Some(0.6));
+    }
+
+    #[tokio::test]
+    async fn rated_fuse_current_reads_the_grid_connection_points_rating() {
+        let graph = MockComponent::grid(1)
+            .with_rated_fuse_current(500)
+            .with_children(vec![MockComponent::meter(2)]);
+        let grid = Grid::new(handles(graph).await.1);
+        assert_eq!(grid.rated_fuse_current().as_amperes(), 500.0);
+    }
+
+    #[tokio::test]
+    async fn rated_fuse_current_is_zero_without_a_rating() {
+        let graph = MockComponent::grid(1).with_children(vec![MockComponent::meter(2)]);
+        let grid = Grid::new(handles(graph).await.1);
+        assert_eq!(grid.rated_fuse_current().as_amperes(), 0.0);
     }
 }

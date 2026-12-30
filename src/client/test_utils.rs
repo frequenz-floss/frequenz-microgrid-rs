@@ -25,8 +25,8 @@ use crate::{
                 ElectricalComponent, ElectricalComponentCategory,
                 ElectricalComponentCategorySpecificInfo, ElectricalComponentConnection,
                 ElectricalComponentOperationalMode, ElectricalComponentStateCode,
-                ElectricalComponentStateSnapshot, ElectricalComponentTelemetry, Inverter,
-                InverterType, MetricConfigBounds,
+                ElectricalComponentStateSnapshot, ElectricalComponentTelemetry,
+                GridConnectionPoint, Inverter, InverterType, MetricConfigBounds,
                 electrical_component_category_specific_info::Kind,
             },
         },
@@ -405,6 +405,25 @@ impl MockComponent {
         }
     }
 
+    /// Sets the rated fuse current of a grid connection point, in amperes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the component is not a grid connection point.
+    pub fn with_rated_fuse_current(mut self, amperes: u32) -> Self {
+        if self.component.category != ElectricalComponentCategory::GridConnectionPoint as i32 {
+            panic!(
+                "Cannot set the rated fuse current on a component that is not a grid connection point"
+            );
+        }
+        self.component.category_specific_info = Some(ElectricalComponentCategorySpecificInfo {
+            kind: Some(Kind::GridConnectionPoint(GridConnectionPoint {
+                rated_fuse_current: amperes,
+            })),
+        });
+        self
+    }
+
     /// Overrides the state code reported in each telemetry sample.
     pub fn with_state(mut self, code: ElectricalComponentStateCode) -> Self {
         self.state_code = Some(code);
@@ -446,6 +465,17 @@ impl MockComponent {
     pub(crate) fn with_failed_start_delay(mut self, delay: std::time::Duration) -> Self {
         self.failed_start_delay = delay;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MockComponent;
+
+    #[test]
+    #[should_panic(expected = "not a grid connection point")]
+    fn with_rated_fuse_current_panics_on_a_non_grid_connection_point_component() {
+        MockComponent::battery_inverter(1).with_rated_fuse_current(500);
     }
 }
 
