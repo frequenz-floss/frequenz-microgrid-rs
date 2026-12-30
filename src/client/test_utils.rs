@@ -161,6 +161,13 @@ pub struct MockComponent {
     /// Battery capacity samples in watt-hours, one entry per telemetry frame
     /// (parallel to `metrics`). Set via [`MockComponent::with_capacity`].
     capacity: Vec<f32>,
+    /// Phase current samples, one triple per telemetry frame (parallel to
+    /// `metrics`). Set via [`MockComponent::with_per_phase_current`].
+    per_phase_current: Vec<(Current, Current, Current)>,
+    /// Phase-to-neutral voltage samples, one triple per telemetry frame
+    /// (parallel to `metrics`). Set via
+    /// [`MockComponent::with_phase_to_neutral_voltage`].
+    phase_to_neutral_voltage: Vec<(Voltage, Voltage, Voltage)>,
     /// Overrides the state code reported in each telemetry sample. `None`
     /// defaults to `Ready`.
     state_code: Option<ElectricalComponentStateCode>,
@@ -424,6 +431,47 @@ impl MockComponent {
         self
     }
 
+    /// Sets the phase currents, in amperes, as `AcCurrentPhase1`,
+    /// `AcCurrentPhase2` and `AcCurrentPhase3`: one `(phase1, phase2, phase3)`
+    /// triple per telemetry frame, starting with the first frame. Frames past
+    /// the end of `current` get no per-phase currents. If `current` is longer
+    /// than what the other builders set, it adds frames to the stream.
+    pub fn with_per_phase_current(mut self, current: Vec<(f32, f32, f32)>) -> Self {
+        self.extend_frames(current.len());
+        self.per_phase_current = current
+            .iter()
+            .map(|(p1, p2, p3)| {
+                (
+                    Current::from_amperes(*p1),
+                    Current::from_amperes(*p2),
+                    Current::from_amperes(*p3),
+                )
+            })
+            .collect();
+        self
+    }
+
+    /// Sets the phase-to-neutral voltages, in volts, as `AcVoltagePhase1N`,
+    /// `AcVoltagePhase2N` and `AcVoltagePhase3N`: one
+    /// `(phase1, phase2, phase3)` triple per telemetry frame, starting with
+    /// the first frame. Frames past the end of `voltage` get no per-phase
+    /// voltages. If `voltage` is longer than what the other builders set, it
+    /// adds frames to the stream.
+    pub fn with_phase_to_neutral_voltage(mut self, voltage: Vec<(f32, f32, f32)>) -> Self {
+        self.extend_frames(voltage.len());
+        self.phase_to_neutral_voltage = voltage
+            .iter()
+            .map(|(p1, p2, p3)| {
+                (
+                    Voltage::from_volts(*p1),
+                    Voltage::from_volts(*p2),
+                    Voltage::from_volts(*p3),
+                )
+            })
+            .collect();
+        self
+    }
+
     /// Overrides the state code reported in each telemetry sample.
     pub fn with_state(mut self, code: ElectricalComponentStateCode) -> Self {
         self.state_code = Some(code);
@@ -465,17 +513,6 @@ impl MockComponent {
     pub(crate) fn with_failed_start_delay(mut self, delay: std::time::Duration) -> Self {
         self.failed_start_delay = delay;
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::MockComponent;
-
-    #[test]
-    #[should_panic(expected = "not a grid connection point")]
-    fn with_rated_fuse_current_panics_on_a_non_grid_connection_point_component() {
-        MockComponent::battery_inverter(1).with_rated_fuse_current(500);
     }
 }
 
@@ -757,6 +794,8 @@ impl MicrogridApiClient for MockMicrogridApiClient {
             let soc = component.soc.clone();
             let sample_soc_bounds = component.sample_soc_bounds.clone();
             let capacity = component.capacity.clone();
+            let per_phase_current = component.per_phase_current.clone();
+            let phase_to_neutral_voltage = component.phase_to_neutral_voltage.clone();
             let state_code = component
                 .state_code
                 .unwrap_or(ElectricalComponentStateCode::Ready);
@@ -822,6 +861,27 @@ impl MicrogridApiClient for MockMicrogridApiClient {
                             current.as_amperes(),
                             vec![],
                         ));
+                    }
+                    // One sample per phase, with each metric next to its own
+                    // value, so a metric cannot end up paired with the wrong
+                    // phase.
+                    if let Some((p1, p2, p3)) = per_phase_current.get(frame) {
+                        for (metric, value) in [
+                            (Metric::AcCurrentPhase1, p1.as_amperes()),
+                            (Metric::AcCurrentPhase2, p2.as_amperes()),
+                            (Metric::AcCurrentPhase3, p3.as_amperes()),
+                        ] {
+                            metric_samples.push(simple_sample(ts, metric, value, vec![]));
+                        }
+                    }
+                    if let Some((p1, p2, p3)) = phase_to_neutral_voltage.get(frame) {
+                        for (metric, value) in [
+                            (Metric::AcVoltagePhase1N, p1.as_volts()),
+                            (Metric::AcVoltagePhase2N, p2.as_volts()),
+                            (Metric::AcVoltagePhase3N, p3.as_volts()),
+                        ] {
+                            metric_samples.push(simple_sample(ts, metric, value, vec![]));
+                        }
                     }
                     if let Some(Some(frequency)) = frequency.get(frame) {
                         metric_samples.push(simple_sample(
@@ -1039,5 +1099,16 @@ pub(crate) fn simple_sample(
         }),
         bounds,
         connection: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MockComponent;
+
+    #[test]
+    #[should_panic(expected = "not a grid connection point")]
+    fn with_rated_fuse_current_panics_on_a_non_grid_connection_point_component() {
+        MockComponent::battery_inverter(1).with_rated_fuse_current(500);
     }
 }

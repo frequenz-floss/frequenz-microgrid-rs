@@ -617,7 +617,7 @@ mod tests {
             wait_for_open_streams,
         },
         logical_meter::formula::Formula,
-        quantity::{Frequency, Power, Quantity},
+        quantity::{Current, Frequency, Power, Quantity, Voltage},
     };
 
     /// What a [`RecordingSink`] was sent, shared with the test.
@@ -1733,6 +1733,84 @@ mod tests {
             first.value().is_some(),
             "expected a frequency value to be streamed for the grid",
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_actor_emits_samples_for_per_phase_formulas() {
+        // Each phase gets its own value, so a mixed-up phase shows up. The
+        // values change after the first second, so a frame read out of turn
+        // shows up too. The resampler averages over a few seconds, so the two
+        // samples straddling the change are skipped.
+        let meter = MockComponent::meter(2)
+            .with_per_phase_current(
+                [vec![(10.0, 20.0, 30.0); 5], vec![(11.0, 21.0, 31.0); 20]].concat(),
+            )
+            .with_phase_to_neutral_voltage(
+                [
+                    vec![(230.0, 231.0, 232.0); 5],
+                    vec![(229.0, 228.0, 227.0); 20],
+                ]
+                .concat(),
+            );
+        let lm = new_handle(
+            meter,
+            LogicalMeterConfig::new(TimeDelta::try_seconds(1).unwrap()),
+            aligned_clock(),
+        )
+        .await;
+
+        let mut currents = Vec::new();
+        for formula in [
+            lm.grid::<crate::metric::AcCurrentPhase1>().unwrap(),
+            lm.grid::<crate::metric::AcCurrentPhase2>().unwrap(),
+            lm.grid::<crate::metric::AcCurrentPhase3>().unwrap(),
+        ] {
+            let formula: Formula<Current> = formula;
+            currents.push(BroadcastStream::new(formula.subscribe().await.unwrap()));
+        }
+        let mut voltages = Vec::new();
+        for formula in [
+            lm.grid::<crate::metric::AcVoltagePhase1N>().unwrap(),
+            lm.grid::<crate::metric::AcVoltagePhase2N>().unwrap(),
+            lm.grid::<crate::metric::AcVoltagePhase3N>().unwrap(),
+        ] {
+            let formula: Formula<Voltage> = formula;
+            voltages.push(BroadcastStream::new(formula.subscribe().await.unwrap()));
+        }
+
+        for (skip, currents_expected, voltages_expected) in [
+            (0, [10.0, 20.0, 30.0], [230.0, 231.0, 232.0]),
+            (2, [11.0, 21.0, 31.0], [229.0, 228.0, 227.0]),
+        ] {
+            for (phase, (stream, expected)) in
+                currents.iter_mut().zip(currents_expected).enumerate()
+            {
+                for _ in 0..skip {
+                    next_sample(stream).await.expect("no current sample");
+                }
+                let sample = next_sample(stream).await.expect("no current sample");
+                assert_eq!(
+                    sample.value().map(|v| v.as_amperes()),
+                    Some(expected),
+                    "phase {} current",
+                    phase + 1,
+                );
+            }
+            for (phase, (stream, expected)) in
+                voltages.iter_mut().zip(voltages_expected).enumerate()
+            {
+                for _ in 0..skip {
+                    next_sample(stream).await.expect("no voltage sample");
+                }
+                let sample = next_sample(stream).await.expect("no voltage sample");
+                assert_eq!(
+                    sample.value().map(|v| v.as_volts()),
+                    Some(expected),
+                    "phase {} voltage",
+                    phase + 1,
+                );
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
