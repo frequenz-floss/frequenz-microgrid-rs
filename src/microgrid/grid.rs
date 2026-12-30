@@ -1,7 +1,8 @@
 // License: MIT
 // Copyright © 2026 Frequenz Energy-as-a-Service GmbH
 
-//! [`Grid`]: formulas for the flow through the grid connection point.
+//! [`Grid`]: formulas for the flow through the grid connection point, and its
+//! rated fuse current.
 
 use crate::{
     Error, Formula, LogicalMeterHandle,

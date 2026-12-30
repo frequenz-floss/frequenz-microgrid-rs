@@ -516,17 +516,6 @@ impl MockComponent {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::MockComponent;
-
-    #[test]
-    #[should_panic(expected = "not a grid connection point")]
-    fn with_rated_fuse_current_panics_on_a_non_grid_connection_point_component() {
-        MockComponent::battery_inverter(1).with_rated_fuse_current(500);
-    }
-}
-
 impl MockMicrogridApiClient {
     /// Creates a new `MockMicrogridApiClient` with an internally-owned
     /// [`TokioSyncedClock`] anchored to the next whole-second boundary, so
@@ -1110,5 +1099,16 @@ pub(crate) fn simple_sample(
         }),
         bounds,
         connection: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MockComponent;
+
+    #[test]
+    #[should_panic(expected = "not a grid connection point")]
+    fn with_rated_fuse_current_panics_on_a_non_grid_connection_point_component() {
+        MockComponent::battery_inverter(1).with_rated_fuse_current(500);
     }
 }

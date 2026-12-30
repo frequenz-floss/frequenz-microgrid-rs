@@ -46,10 +46,11 @@ impl ElectricalComponent {
         false
     }
 
-    /// Returns the rated fuse current of a grid connection point.
+    /// Returns `None` if the component has no grid connection point info.
+    /// This is the case for a component of another category, and for a grid
+    /// connection point for which the API sends no info.
     ///
-    /// `None` for a component of another category. For a grid connection
-    /// point, `Some`, with the API's `rated_fuse_current` field as reported,
+    /// Otherwise returns the API's `rated_fuse_current` field as reported,
     /// 0 A included: the API does not distinguish a rating of 0 from no
     /// rating set. [`Grid::rated_fuse_current`](crate::Grid::rated_fuse_current)
     /// is the public way to read this.
